@@ -333,7 +333,7 @@ class Graph:
         return None
 
     def sorted_nodes(self) -> list[Node]:
-        return sorted(self.nodes.values(), key=lambda n: (n.feature or "", n.kind, n.qualname, n.path or ""))
+        return sorted(self.nodes.values(), key=lambda n: (n.feature or "", n.kind, n.qualname, n.path or "", n.id))
 
     def sorted_edges(self) -> list[Edge]:
         return sorted(self.edges, key=lambda e: (e.kind, e.src, e.dst, e.resolution))
@@ -369,6 +369,31 @@ class Graph:
                 current.attrs.setdefault(attr_key, value)
         self.edges = sorted(merged.values(), key=lambda e: (e.kind, e.src, e.dst))
 
+    def validation_errors(self) -> list[str]:
+        """Check graph integrity without rejecting older or partial input at load time."""
+        errors = []
+        for key, node in self.nodes.items():
+            if not node.id or node.id != key or not node.kind:
+                errors.append(f"Invalid node identity: {key}")
+        for edge in self.edges:
+            label = f"{edge.kind} {edge.src} -> {edge.dst}"
+            if not edge.kind or edge.src not in self.nodes or edge.dst not in self.nodes:
+                errors.append(f"Invalid edge: {label}")
+            if not 0 <= edge.confidence <= 1:
+                errors.append(f"Invalid edge confidence: {label}")
+        seen: set[str] = set()
+        for finding in self.findings:
+            if not finding.id or finding.id in seen or not finding.category:
+                errors.append(f"Invalid or duplicate finding identity: {finding.id}")
+            seen.add(finding.id)
+            if finding.severity not in SEVERITY_RANK:
+                errors.append(f"Invalid finding severity: {finding.id}")
+            if not 0 <= finding.confidence <= 1:
+                errors.append(f"Invalid finding confidence: {finding.id}")
+            if any(not loc.path or loc.line < 1 or loc.col < 0 for loc in [*finding.evidence, *finding.trace]):
+                errors.append(f"Invalid finding location: {finding.id}")
+        return sorted(errors)
+
     def to_dict(self) -> dict[str, Any]:
         self.dedupe_edges()
         self.findings = self.sorted_findings()
@@ -384,7 +409,7 @@ class Graph:
                 "feature_count": len(self.features),
                 "finding_count": len(self.findings),
             },
-            "features": [feature.to_dict() for feature in sorted(self.features, key=lambda f: f.name)],
+            "features": [feature.to_dict() for feature in sorted(self.features, key=lambda f: (f.name, f.id))],
             "nodes": [node.to_dict() for node in self.sorted_nodes()],
             "edges": [edge.to_dict() for edge in self.sorted_edges()],
             "findings": [finding.to_dict() for finding in self.findings],

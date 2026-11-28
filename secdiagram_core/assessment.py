@@ -152,10 +152,12 @@ def rule_descriptor(finding: Finding) -> dict[str, Any]:
 
 def provenance_descriptor(finding: Finding) -> dict[str, Any]:
     validation = finding.metadata.get("validation") or {}
+    runtime_confirmed = bool(finding.metadata.get("runtime_confirmed"))
+    advisory_sources = sorted({str(source) for source in validation.get("sources") or []})
     imported = finding.source != "secdiagram"
     if is_public_client_identifier(finding):
         trust = "public-client-identifier"
-    elif validation or finding.metadata.get("runtime_confirmed"):
+    elif advisory_sources or runtime_confirmed:
         trust = "verified"
     elif imported:
         trust = "external-unverified"
@@ -165,8 +167,20 @@ def provenance_descriptor(finding: Finding) -> dict[str, Any]:
         "source": finding.source,
         "external_id": finding.external_id,
         "report": finding.metadata.get("report"),
+        "rule_id": rule_id(finding),
+        "origin": "external_report" if imported else "static_analysis",
+        "locations": [loc.to_dict() for loc in finding.evidence],
+        "trace": [loc.to_dict() for loc in finding.trace],
+        "validation": {
+            "status": (
+                "runtime_observed" if runtime_confirmed
+                else "advisory_corroborated" if advisory_sources
+                else "unverified"
+            ),
+            "advisory_sources": advisory_sources,
+        },
         "imported": imported,
-        "validated": bool(validation),
+        "validated": bool(advisory_sources),
         "evidence_quality": finding.evidence_quality,
         "trust": trust,
     }
