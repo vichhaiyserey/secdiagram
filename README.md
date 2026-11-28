@@ -91,7 +91,7 @@ python secdiagram.py studio serve --dir . --user analyst --password 'change-me'
 ```
 
 Open `http://127.0.0.1:8080/studio` to edit diagrams, drive the SDLC phases, request local AI
-reviews, and generate handoff artifacts. The installer is CLI-only; the Studio reuses the
+reviews, investigate findings, and generate handoff artifacts. The installer is CLI-only; the Studio reuses the
 hardened platform server. See the [Agentic Studio guide](docs/STUDIO.md).
 
 ### 4. Python Public Facade

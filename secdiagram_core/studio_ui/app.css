@@ -249,3 +249,30 @@ select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
   .view{animation:none}
   .btn:active{transform:none}
 }
+.investigation-list {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  max-height: 28rem;
+  margin-block: 0.75rem;
+}
+
+.investigation-list button {
+  text-align: start;
+  white-space: normal;
+}
+
+.investigation-list button[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.investigation-evidence label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.investigation-evidence code {
+  overflow-wrap: anywhere;
+}

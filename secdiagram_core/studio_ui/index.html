@@ -23,6 +23,7 @@
       <div id="nav" role="tablist">
         <button class="navbtn active" id="tab-dashboard" role="tab" aria-selected="true" aria-controls="view-dashboard" tabindex="0" data-view="dashboard"><span aria-hidden="true">01</span>Overview</button>
         <button class="navbtn" id="tab-diagram" role="tab" aria-selected="false" aria-controls="view-diagram" tabindex="-1" data-view="diagram"><span aria-hidden="true">02</span>Diagram</button>
+        <button class="navbtn" id="tab-investigation" role="tab" aria-selected="false" aria-controls="view-investigation" tabindex="-1" data-view="investigation">Investigate</button>
         <button class="navbtn" id="tab-pipeline" role="tab" aria-selected="false" aria-controls="view-pipeline" tabindex="-1" data-view="pipeline"><span aria-hidden="true">03</span>SDLC</button>
         <button class="navbtn" id="tab-ai" role="tab" aria-selected="false" aria-controls="view-ai" tabindex="-1" data-view="ai"><span aria-hidden="true">04</span>AI review</button>
         <button class="navbtn" id="tab-installer" role="tab" aria-selected="false" aria-controls="view-installer" tabindex="-1" data-view="installer"><span aria-hidden="true">05</span>Installer</button>
@@ -132,6 +133,36 @@
           </aside>
         </div>
         <pre id="mermaid-source" class="code hidden" role="region" aria-label="Mermaid source" tabindex="0"></pre>
+      </div>
+    </section>
+
+    <section class="view" id="view-investigation" role="tabpanel" aria-labelledby="tab-investigation" tabindex="0">
+      <div class="card">
+        <div class="card-head wrap">
+          <h2>Security assessment</h2>
+          <div class="toolbar">
+            <a class="btn" href="/api/v1/studio/investigations?report=md" download="assessment.md">Download Markdown</a>
+            <a class="btn" href="/api/v1/studio/investigations?report=json" download="assessment.json">Download JSON</a>
+          </div>
+        </div>
+        <p class="panel-status muted" id="investigation-status" role="status" aria-live="polite"></p>
+        <div class="grid two">
+          <aside aria-label="Finding queue">
+            <form class="toolbar" id="investigation-search">
+              <label for="investigation-query" id="investigation-query-label">Filter findings</label>
+              <input id="investigation-query" type="search" maxlength="200" placeholder="Title, severity, or status" aria-labelledby="investigation-query-label">
+              <button class="btn">Search</button>
+            </form>
+            <div class="node-list investigation-list" id="investigation-list"></div>
+            <div class="toolbar">
+              <button class="btn" id="investigation-prev" disabled>Previous</button>
+              <button class="btn" id="investigation-next" disabled>Next</button>
+            </div>
+          </aside>
+          <article id="investigation-detail" aria-label="Finding investigation">
+            <p class="muted">Select a finding to review its evidence and record a disposition.</p>
+          </article>
+        </div>
       </div>
     </section>
 

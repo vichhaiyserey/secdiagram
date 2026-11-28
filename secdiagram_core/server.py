@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, agentic, studio_ui
+from . import __version__, agentic, investigation, studio_ui
 from . import studio as studio_install
 from .analyzer import AnalysisConfig, AnalysisResult, run_analysis
 from .assessment import rule_id
@@ -436,6 +436,7 @@ class PlatformState:
         self.config = config
         self.allowed_scan_roots = allowed_scan_roots
         self.lock = threading.Lock()
+        self.investigation_lock = threading.Lock()
         self.last_analysis: AnalysisResult | None = None
         self.last_scan_timestamp: float = 0.0
         self.html_cache: str | None = None
@@ -1013,6 +1014,32 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, _sdlc_payload(state.get_sdlc()))
             return
 
+        if path == "/api/v1/studio/investigations":
+            graph = state.get_analysis().graph
+            try:
+                cases = investigation.load(state.root)["cases"]
+                report_format = query.get("report", [""])[0]
+                finding_id = query.get("id", [""])[0]
+                if report_format in {"json", "md"}:
+                    report = investigation.handoff(graph, cases)
+                    if report_format == "md":
+                        self._send_text(200, investigation.markdown(report), "text/markdown; charset=utf-8")
+                    else:
+                        self._send_json(200, report)
+                elif finding_id:
+                    view = investigation.detail(graph, cases, finding_id)
+                    view["read_only"] = state.config.server.read_only
+                    self._send_json(200, view)
+                else:
+                    offset = max(0, int(query.get("offset", ["0"])[0]))
+                    search = query.get("q", [""])[0].strip().lower()[:200]
+                    self._send_json(200, investigation.queue(graph, cases, offset, 30, search))
+            except KeyError:
+                self._send_json(404, {"error": "NotFound", "message": "Finding is unavailable."})
+            except (OSError, ValueError) as exc:
+                self._send_json(400, {"error": "InvestigationUnavailable", "message": redact_secrets(str(exc))})
+            return
+
         if path == "/api/v1/studio/overrides":
             overrides = state.get_overrides()
             self._send_json(200, {
@@ -1172,6 +1199,65 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = parsed.path.rstrip("/") or "/"
         state: PlatformState = self.platform_server.platform_state
+
+        if path == "/api/v1/studio/investigations":
+            body_ok, body = self._read_json_body()
+            if not body_ok:
+                return
+            if state.config.server.read_only:
+                self._send_json(403, {"error": "Forbidden", "message": "Assessment state is read-only."})
+                return
+            try:
+                with state.investigation_lock:
+                    graph = state.get_analysis().graph
+                    updated = investigation.record(
+                        state.root, graph, investigation.load(state.root), body,
+                        self._auth_username() or "anonymous",
+                    )
+            except KeyError:
+                self._send_json(404, {"error": "NotFound", "message": "Finding is unavailable."})
+                return
+            except investigation.InvestigationConflict as exc:
+                self._send_json(409, {"error": "Conflict", "message": str(exc)})
+                return
+            except (OSError, investigation.InvestigationError) as exc:
+                self._send_json(400, {"error": "InvestigationUnavailable", "message": redact_secrets(str(exc))})
+                return
+            self.platform_server.audit.log(
+                "studio_investigation", remote=self._client_key(), user=self._auth_username() or "anonymous",
+                finding=updated["id"], disposition=updated["status"],
+            )
+            self._send_json(200, updated)
+            return
+
+        if path == "/api/v1/studio/investigations/draft":
+            body_ok, body = self._read_json_body()
+            if not body_ok:
+                return
+            finding_id = body.get("id")
+            if not isinstance(finding_id, str):
+                self._send_json(400, {"error": "BadRequest", "message": "Choose a finding to review."})
+                return
+            try:
+                graph = state.get_analysis().graph
+                view = investigation.detail(graph, {}, finding_id)
+                basis = view["current"]
+                if body.get("fingerprint") != basis["fingerprint"]:
+                    self._send_json(409, {"error": "Conflict", "message": "Scan evidence changed. Reload the finding."})
+                    return
+                text = redact_secrets(generate_narrative(
+                    investigation.draft_graph(basis), provider="ollama", base_url="http://127.0.0.1:11434",
+                    template="investigation", timeout=90, max_tokens=650,
+                ))[:8000]
+                citations = investigation.check_draft(text, basis)
+            except KeyError:
+                self._send_json(404, {"error": "NotFound", "message": "Current finding is unavailable."})
+                return
+            except (NarrativeError, OSError, TimeoutError, ValueError) as exc:
+                self._send_json(502, {"error": "DraftUnavailable", "message": redact_secrets(str(exc))})
+                return
+            self._send_json(200, {"draft": text, "citations": citations, "fingerprint": basis["fingerprint"]})
+            return
 
         if path == "/api/v1/studio/sdlc":
             body_ok, body = self._read_json_body()
