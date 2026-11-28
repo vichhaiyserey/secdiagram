@@ -97,7 +97,7 @@ class StudioAccessibilityAssetTests(unittest.TestCase):
         selected = [tab for tab in tabs if tab.get("aria-selected") == "true"]
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0].get("tabindex"), "0")
-        self.assertEqual(selected[0].get("id"), "tab-dashboard")
+        self.assertEqual(selected[0].get("id"), "tab-investigation")
 
     def test_live_regions_exist(self) -> None:
         live = [

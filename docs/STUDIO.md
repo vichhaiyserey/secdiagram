@@ -114,9 +114,16 @@ installed package parent instead. Pass `--user`/`--password` to `studio serve`, 
 
 ### Finding investigations
 
-Open **Investigate** and filter the queue by title, severity, or status. Select
+Studio opens in **Investigate**. Filter the queue by title, severity, or status. Select
 a finding to review the source references, affected routes and assets, recorded
 data flow, and the suggested playbook for its evidence type.
+
+The architecture canvas focuses on components related to the selected finding.
+Select a diagram component to filter the queue, or choose **Overview** to clear
+the component filter. The SVG uses four lanes and reports omitted components,
+shortened labels, and crossing edge pairs. Full labels and source locations are
+available in node and relationship tooltips. **Download SVG** exports the current
+view. The **Diagram** tab still provides the existing Mermaid views and exports.
 
 1. Start the investigation with a note describing what you will verify.
 2. Add evidence-backed notes as you review the finding. Select citations and
