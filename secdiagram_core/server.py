@@ -47,6 +47,7 @@ from .render_image import ImageRenderError, render_image
 from .render_json import render_json
 from .render_mermaid import render_mermaid
 from .render_sarif import render_sarif
+from .studio_diagram import render_studio_svg
 from .taint_flows import render_taint_mermaid
 from .threat_model import render_threat_model
 
@@ -1033,11 +1034,20 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
                 else:
                     offset = max(0, int(query.get("offset", ["0"])[0]))
                     search = query.get("q", [""])[0].strip().lower()[:200]
-                    self._send_json(200, investigation.queue(graph, cases, offset, 30, search))
+                    component = query.get("component", [""])[0]
+                    self._send_json(200, investigation.queue(graph, cases, offset, 30, search, component))
             except KeyError:
                 self._send_json(404, {"error": "NotFound", "message": "Finding is unavailable."})
             except (OSError, ValueError) as exc:
                 self._send_json(400, {"error": "InvestigationUnavailable", "message": redact_secrets(str(exc))})
+            return
+
+        if path == "/api/v1/studio/architecture.svg":
+            graph = state.get_analysis().graph
+            finding_id = query.get("finding", [""])[0]
+            component = query.get("component", [""])[0]
+            selected_finding = next((item for item in graph.findings if item.id == finding_id), None) if finding_id else None
+            self._send_bytes(200, render_studio_svg(graph, selected_finding, component).encode("utf-8"), "image/svg+xml")
             return
 
         if path == "/api/v1/studio/overrides":

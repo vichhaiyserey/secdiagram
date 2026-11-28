@@ -13,6 +13,7 @@ from .agentic import _atomic_write
 from .model import Finding, Graph, Loc, stable_id
 from .redaction import redact_secrets
 from .risk import risk_sort_key
+from .studio_diagram import component_ids
 
 STATE_PATH = Path(".secdiagram/studio/investigations.json")
 MAX_STATE_BYTES = 8 * 1024 * 1024
@@ -153,17 +154,18 @@ def detail(graph: Graph, cases: dict[str, Any], finding_id: str) -> dict[str, An
     }
 
 
-def queue(graph: Graph, cases: dict[str, Any], offset: int, limit: int, query: str) -> dict[str, Any]:
+def queue(graph: Graph, cases: dict[str, Any], offset: int, limit: int, query: str, component: str = "") -> dict[str, Any]:
     rows = [
         {"id": finding.id, "title": redact_secrets(finding.title), "severity": finding.severity,
          "status": cases.get(finding.id, {}).get("status", "open"), "current": True}
         for finding in sorted(graph.findings, key=risk_sort_key)
+        if not component or component in component_ids(finding)
     ]
     active = {row["id"] for row in rows}
     rows.extend(
         {"id": key, "title": case["snapshot"]["title"], "severity": case["snapshot"]["severity"],
          "status": case["status"], "current": False}
-        for key, case in sorted(cases.items()) if key not in active
+        for key, case in sorted(cases.items()) if not component and key not in active
     )
     matched = [row for row in rows if query in f"{row['title']} {row['severity']} {row['status']}".lower()]
     return {"total": len(matched), "offset": offset, "items": matched[offset:offset + limit]}

@@ -159,7 +159,10 @@ function setView(name, options = {}) {
   if (name === "diagram") loadDiagram();
   if (name === "installer") loadInstaller();
   if (name === "pipeline") loadPipeline();
-  if (name === "investigation") loadInvestigations();
+  if (name === "investigation") {
+    loadInvestigations();
+    loadInvestigationDiagram();
+  }
 }
 
 const investigationApi = "/api/v1/studio/investigations";
@@ -167,11 +170,41 @@ let investigationOffset = 0;
 let investigationSelection = "";
 let investigationQueueRequest = 0;
 let investigationDetailRequest = 0;
+let investigationDiagramRequest = 0;
+let investigationComponent = "";
+let investigationScale = 1;
+
+function zoomInvestigationDiagram(delta) {
+  investigationScale = Math.max(0.75, Math.min(2.5, investigationScale + delta));
+  const svg = $("#investigation-diagram svg");
+  if (svg) svg.style.width = `${investigationScale * 100}%`;
+}
+
+async function loadInvestigationDiagram(finding = "") {
+  const request = ++investigationDiagramRequest;
+  const url = `/api/v1/studio/architecture.svg?${new URLSearchParams({
+    component: investigationComponent, finding,
+  })}`;
+  $("#investigation-svg-download").href = url;
+  try {
+    const markup = await api(url);
+    if (request !== investigationDiagramRequest) return;
+    const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+    if (svg.localName !== "svg") throw new Error("Architecture SVG unavailable.");
+    $("#investigation-diagram").replaceChildren(document.importNode(svg, true));
+    zoomInvestigationDiagram(0);
+    setPanelStatus("investigation-diagram-status",
+      investigationComponent ? "Finding queue filtered to this component." :
+        finding ? "Showing components related to the selected finding." : "Select a component to filter findings.");
+  } catch (error) {
+    if (request === investigationDiagramRequest) setPanelStatus("investigation-diagram-status", error.message, true);
+  }
+}
 
 async function loadInvestigations() {
   const request = ++investigationQueueRequest;
   const query = new URLSearchParams({
-    offset: String(investigationOffset), q: $("#investigation-query").value.trim(),
+    offset: String(investigationOffset), q: $("#investigation-query").value.trim(), component: investigationComponent,
   });
   try {
     const result = await api(`${investigationApi}?${query}`);
@@ -195,7 +228,10 @@ async function selectInvestigation(id) {
   setBusy("#investigation-detail", true);
   try {
     const view = await api(`${investigationApi}?id=${encodeURIComponent(id)}`);
-    if (request === investigationDetailRequest) renderInvestigation(view);
+    if (request === investigationDetailRequest) {
+      renderInvestigation(view);
+      loadInvestigationDiagram(view.current ? id : "");
+    }
     loadInvestigations();
   } catch (error) {
     if (request === investigationDetailRequest) setPanelStatus("investigation-status", error.message, true);
@@ -1098,6 +1134,30 @@ function bindEvents() {
     investigationOffset += 30;
     loadInvestigations();
   });
+  $("#investigation-reset-diagram").addEventListener("click", () => {
+    investigationComponent = "";
+    investigationOffset = 0;
+    investigationScale = 1;
+    loadInvestigations();
+    loadInvestigationDiagram();
+  });
+  $("#investigation-zoom-in").addEventListener("click", () => zoomInvestigationDiagram(0.25));
+  $("#investigation-zoom-out").addEventListener("click", () => zoomInvestigationDiagram(-0.25));
+  const pickComponent = (event) => {
+    const node = event.target.closest("[data-component]");
+    if (!node) return;
+    investigationComponent = node.dataset.component;
+    investigationOffset = 0;
+    loadInvestigations();
+    loadInvestigationDiagram();
+  };
+  $("#investigation-diagram").addEventListener("click", pickComponent);
+  $("#investigation-diagram").addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.closest("[data-component]")) {
+      event.preventDefault();
+      pickComponent(event);
+    }
+  });
   $("#generate-ai").addEventListener("click", generateAi);
   $("#llm-provider").addEventListener("change", (event) => {
     $("#llm-base").placeholder = event.target.value === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1";
@@ -1125,5 +1185,5 @@ window.addEventListener("beforeunload", (event) => {
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   await loadCore();
-  setView("dashboard");
+  setView("investigation");
 });
