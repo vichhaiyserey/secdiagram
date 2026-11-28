@@ -198,6 +198,21 @@ Run `python -m tests.test_analysis_trust` for corpus precision and recall.
 The metrics cover labeled fixture files and count unique category, path, and
 primary line matches. See [corpus scope](tests/fixtures/security_corpus/README.md).
 
+### Application context and risk
+
+`graph.json` and `threat-model.json` include an application inventory. API
+records identify each method, route, handler, authentication marker, and source
+location. A matched runtime report can mark a route as observed. Unknown auth
+means the analyzer found no explicit marker.
+
+The inventory records entry boundaries, evidenced graph relationships to data
+or messaging assets, external code calls, and Compose dependencies on data
+or messaging services. Compose relationships describe declared deployment
+dependencies. Finding context links to inventory records, cites affected files,
+and keeps recorded data-flow hops alongside any matching static call evidence.
+The risk score lists its numeric factors and any advisory floor. A partial flow
+receives less weight than a trace with both source and sink.
+
 ---
 
 ## 📚 Documentation Index

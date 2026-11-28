@@ -200,6 +200,7 @@ def attach_threat_records(graph: Graph, threats: list[Threat]) -> None:
                     "components": sorted(components),
                     "affected_assets": assets,
                     "data_flows": data_flows,
+                    "application_context": finding.metadata.get("application_context"),
                     "evidence": locations,
                     "facts": facts,
                     "assessment": f"Potential {threat.title.lower()}; confirm the rule's preconditions and actual impact.",
@@ -311,6 +312,7 @@ def build_threat_snapshot(graph: Graph, threats: list[Threat]) -> dict[str, Any]
             "dirty": graph.meta.get("dirty"),
         },
         "analysis": threat_analysis_context(graph),
+        "application": graph.meta.get("application", {}),
         "unrepresented_findings": sorted(f.id for f in active if f.id not in represented),
         "coverage": [
             {

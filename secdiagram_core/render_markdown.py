@@ -117,14 +117,26 @@ def _fix_first_section(graph: Graph, limit: int = 10) -> list[str]:
         "P0 >= 8 fix now, P1 >= 6, P2 >= 4."
     )
     out.append("")
-    out.append("| Priority | Score | Finding | Exposure | Evidence | Location |")
-    out.append("|---|---|---|---|---|---|")
+    out.append("| Priority | Score | Finding | Exposure | Evidence | Location | Application context |")
+    out.append("|---|---|---|---|---|---|---|")
+    application = graph.meta.get("application") or {}
+    routes = {route["id"]: route for route in application.get("apis", [])}
+    assets = {asset["id"]: asset["name"] for asset in application.get("assets", [])}
     for finding in ranked[:limit]:
         risk = finding.metadata["risk"]
         ref = f"`{finding.evidence[0].ref}`" if finding.evidence else "-"
+        context = finding.metadata.get("application_context") or {}
+        labels = [
+            f"{routes[key]['method']} {routes[key]['path']} ({routes[key]['authentication']} auth)"
+            for key in context.get("api_ids", []) if key in routes
+        ]
+        labels.extend(assets[key] for key in context.get("asset_ids", []) if key in assets)
+        owner = graph.nodes.get(context.get("owner_id") or "")
+        if not labels and owner:
+            labels.append(owner.qualname)
         row = (
             f"| **{risk['priority']}** | {risk['score']} | {_finding_text(finding, finding.title)} ({_esc(finding.cwe or finding.category)}) | "
-            f"{_esc(risk['exposure'])} | {_esc(risk['evidence'])} | {ref} |"
+            f"{_esc(risk['exposure'])} | {_esc(risk['evidence'])} | {ref} | {_esc(', '.join(labels) or '-')} |"
         )
         out.append(row.encode("ascii", "replace").decode("ascii"))
     out.append("")

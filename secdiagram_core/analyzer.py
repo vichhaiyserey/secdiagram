@@ -369,15 +369,15 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         graph.meta["advisory_validated_findings"] = validated
     graph.findings.extend(dependency_findings)
     correlate(graph, polyglot_index, dependency_findings)
-    # Rank by risk last, once flows and exploit intelligence (KEV) are known.
-    score_findings(graph)
-    summarize_threat_model(graph, build_threat_model(graph))
     graph.edges = [
         edge
         for edge in graph.edges
         if edge.confidence >= config.min_confidence or edge.kind in {"contains", "imports"}
     ]
     assign_features(graph)
+    # Rank after graph filtering so context references match the exported graph.
+    score_findings(graph)
+    summarize_threat_model(graph, build_threat_model(graph))
 
     parse_errors = sorted(path for path, index in indexes.items() if index.error)
     diagnostics = [
