@@ -17,6 +17,7 @@ const DETAIL_LABELS = {
 const VIEW_META = {
   dashboard: ["Overview", "Deterministic architecture intelligence for this repository."],
   diagram: ["Diagram studio", "Render, edit, and persist diagram overrides without touching the analysis."],
+  investigation: ["Investigate findings", "Review scan evidence, record decisions, and export the assessment."],
   pipeline: ["Agentic SDLC", "Move evidence between phases and gate the final handoff."],
   ai: ["AI review", "Ask a local Ollama model or an OpenAI-compatible endpoint for an evidence-grounded review."],
   installer: ["AI skill installer", "Inspect the user-level Studio install and the portable agent skill."],
@@ -158,6 +159,124 @@ function setView(name, options = {}) {
   if (name === "diagram") loadDiagram();
   if (name === "installer") loadInstaller();
   if (name === "pipeline") loadPipeline();
+  if (name === "investigation") loadInvestigations();
+}
+
+const investigationApi = "/api/v1/studio/investigations";
+let investigationOffset = 0;
+let investigationSelection = "";
+let investigationQueueRequest = 0;
+let investigationDetailRequest = 0;
+
+async function loadInvestigations() {
+  const request = ++investigationQueueRequest;
+  const query = new URLSearchParams({
+    offset: String(investigationOffset), q: $("#investigation-query").value.trim(),
+  });
+  try {
+    const result = await api(`${investigationApi}?${query}`);
+    if (request !== investigationQueueRequest) return;
+    $("#investigation-list").replaceChildren(...result.items.map((item) => el("button", {
+      class: "btn", type: "button", "aria-pressed": String(item.id === investigationSelection),
+      text: `${item.title} · ${item.severity} · ${formatStatus(item.status)}${item.current ? "" : " · historical"}`,
+      onclick: () => selectInvestigation(item.id),
+    })));
+    $("#investigation-prev").disabled = investigationOffset === 0;
+    $("#investigation-next").disabled = investigationOffset + result.items.length >= result.total;
+    setPanelStatus("investigation-status", `${result.total} matching findings`);
+  } catch (error) {
+    if (request === investigationQueueRequest) setPanelStatus("investigation-status", error.message, true);
+  }
+}
+
+async function selectInvestigation(id) {
+  investigationSelection = id;
+  const request = ++investigationDetailRequest;
+  setBusy("#investigation-detail", true);
+  try {
+    const view = await api(`${investigationApi}?id=${encodeURIComponent(id)}`);
+    if (request === investigationDetailRequest) renderInvestigation(view);
+    loadInvestigations();
+  } catch (error) {
+    if (request === investigationDetailRequest) setPanelStatus("investigation-status", error.message, true);
+  } finally {
+    if (request === investigationDetailRequest) setBusy("#investigation-detail", false);
+  }
+}
+
+function renderInvestigation(view) {
+  const basis = view.current || view.recorded;
+  const panel = $("#investigation-detail");
+  const status = el("p", { role: "status", "aria-live": "polite" });
+  const refs = basis.evidence.map((ref) => {
+    const checkbox = el("input", { type: "checkbox", value: ref });
+    return el("label", {}, checkbox, el("code", { text: ref }));
+  });
+  const evidence = el("fieldset", { class: "investigation-evidence" },
+    el("legend", { text: "Evidence references" }),
+    refs.length ? refs : el("p", { class: "muted", text: "No source locations were recorded." }));
+  const history = el("ol", {}, ...view.history.map((event) => el("li", {},
+    el("strong", { text: `${formatStatus(event.to)} · ${event.actor}` }),
+    el("p", { text: `${event.time} · ${event.note}` }),
+    el("p", { class: "muted", text: event.evidence.join(", ") }))));
+  panel.replaceChildren(
+    el("h2", { text: basis.title }),
+    el("p", { class: "muted", text: [basis.severity, formatStatus(view.status),
+      basis.risk?.priority ? `${basis.risk.priority} · ${basis.risk.score}/10` : ""].filter(Boolean).join(" · ") }),
+    view.stale ? el("p", { class: "note", text: "Recorded evidence differs from the current scan or the finding is absent." }) : null,
+    el("p", { text: basis.recommendation || "" }),
+    el("ul", {}, ...(basis.routes || []).map((route) => el("li", {
+      text: `${route.method} ${route.path} · ${route.authentication} auth`,
+    })), ...(basis.assets || []).map((asset) => el("li", { text: `${asset.kind} · ${asset.name}` }))),
+    basis.flow?.hops?.length ? el("details", {}, el("summary", { text: "Recorded data flow" }),
+      el("ol", {}, ...basis.flow.hops.map((hop) => el("li", {
+        text: `${hop.role} · ${hop.location.path}:${hop.location.line}`,
+      })))) : null,
+    el("h3", { text: "Investigation playbook" }),
+    el("ol", {}, ...view.playbook.map((step) => el("li", { text: step }))),
+    evidence, status,
+  );
+  if (!view.read_only) {
+    const disposition = el("select", { "aria-label": "Next finding status" }, ...view.transitions.map((next) =>
+      el("option", { value: next, text: next === view.status ? "Add investigation note" : formatStatus(next) })));
+    const note = el("textarea", { "aria-label": "Investigation note", maxlength: "4000", required: "", rows: "4" });
+    const save = el("button", { class: "btn primary", text: "Save decision" });
+    panel.append(el("form", { class: "form", onsubmit: async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        await api(investigationApi, { method: "POST", body: {
+          id: view.id, revision: view.revision, fingerprint: basis.fingerprint, status: disposition.value,
+          note: note.value, evidence: $$("input:checked", evidence).map((checkbox) => checkbox.value),
+        } });
+        if (investigationSelection === view.id) await selectInvestigation(view.id);
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        save.disabled = false;
+      }
+    } }, disposition, note, save));
+  }
+  if (view.current && basis.evidence.length) {
+    const draft = el("pre", { class: "code hidden", tabindex: "0", "aria-label": "AI investigation draft" });
+    const button = el("button", { class: "btn", text: "Draft with local Ollama", onclick: async () => {
+      button.disabled = true;
+      draft.classList.remove("hidden");
+      draft.textContent = "Generating a draft from the displayed evidence…";
+      try {
+        const result = await api(`${investigationApi}/draft`, {
+          method: "POST", body: { id: view.id, fingerprint: basis.fingerprint },
+        });
+        draft.textContent = `Draft for human review\n\n${result.draft}`;
+      } catch (error) {
+        draft.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    } });
+    panel.append(button, draft);
+  }
+  panel.append(el("h3", { text: "Decision history" }), history);
 }
 
 async function loadCore(options = {}) {
@@ -966,6 +1085,19 @@ function bindEvents() {
 
   $("#handoff-preview").addEventListener("click", () => previewHandoff(false));
   $("#handoff-write").addEventListener("click", () => previewHandoff(true));
+  $("#investigation-search").addEventListener("submit", (event) => {
+    event.preventDefault();
+    investigationOffset = 0;
+    loadInvestigations();
+  });
+  $("#investigation-prev").addEventListener("click", () => {
+    investigationOffset = Math.max(0, investigationOffset - 30);
+    loadInvestigations();
+  });
+  $("#investigation-next").addEventListener("click", () => {
+    investigationOffset += 30;
+    loadInvestigations();
+  });
   $("#generate-ai").addEventListener("click", generateAi);
   $("#llm-provider").addEventListener("change", (event) => {
     $("#llm-base").placeholder = event.target.value === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1";

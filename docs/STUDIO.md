@@ -112,6 +112,32 @@ installed package parent instead. Pass `--user`/`--password` to `studio serve`, 
 
 ---
 
+### Finding investigations
+
+Open **Investigate** and filter the queue by title, severity, or status. Select
+a finding to review the source references, affected routes and assets, recorded
+data flow, and the suggested playbook for its evidence type.
+
+1. Start the investigation with a note describing what you will verify.
+2. Add evidence-backed notes as you review the finding. Select citations and
+   explain your reasoning before confirming it or marking it as a false positive.
+3. For a confirmed finding, record remediation verification before marking it
+   resolved, or document the reason for accepting the risk.
+4. Download the Markdown handoff for review or the JSON assessment for tooling.
+   Both report the recorded decisions and flag cases whose scan evidence changed
+   or disappeared.
+
+Decisions are stored in `.secdiagram/studio/investigations.json` under the served
+repository, including attribution, timestamps, and selected citations. A stale
+save requires reloading the finding. A missing finding remains visible in the
+queue as a historical case. Read-only Studio sessions can inspect and export cases.
+
+**Draft with local Ollama** sends the selected finding's redacted title,
+recommendation, and up to five source references to Ollama on loopback. Studio
+checks the returned citation references against that evidence. Review the
+draft's claims before using them in a decision note. Draft generation is optional
+and requires a running local Ollama model.
+
 ## 4. SDLC Phase Handoff
 
 The Studio treats an engagement as a deterministic state machine:

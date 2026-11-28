@@ -77,6 +77,68 @@ class StudioServerTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.studio.close()
 
+    def test_investigation_lifecycle_evidence_and_handoff(self) -> None:
+        path = "/api/v1/studio/investigations"
+        _, queue = self.studio.get(path)
+        finding = json.loads(queue)["items"][0]
+        _, payload = self.studio.get(f"{path}?id={quote(finding['id'])}")
+        view = json.loads(payload)
+        self.assertEqual(view["status"], "open")
+        refs = view["current"]["evidence"]
+        self.assertTrue(refs)
+        decision = {
+            "id": view["id"], "revision": view["revision"], "fingerprint": view["current"]["fingerprint"],
+            "status": "investigating", "note": "Review the fixture evidence.", "evidence": refs[:1],
+        }
+        self.assertEqual(self.studio.post(path, decision, origin="https://example.invalid")[0], 403)
+        self.assertEqual(self.studio.post(path, {**decision, "evidence": ["made_up.py:1"]})[0], 400)
+        self.assertEqual(self.studio.post(path, decision)[0], 200)
+        self.assertEqual(self.studio.post(path, decision)[0], 409)
+        self.assertEqual(self.studio.post(path, {
+            **decision, "revision": 1, "status": "confirmed", "evidence": [],
+        })[0], 400)
+        self.assertEqual(self.studio.post(path, {
+            **decision, "revision": 1, "status": "confirmed", "note": "Confirmed in fixture review.",
+        })[0], 200)
+        graph = self.studio.server.platform_state.get_analysis().graph
+        graph.findings = [item for item in graph.findings if item.id != view["id"]]
+        _, historical = self.studio.get(f"{path}?id={quote(view['id'])}")
+        historical_case = json.loads(historical)
+        self.assertTrue(historical_case["stale"])
+        self.assertIsNone(historical_case["current"])
+        self.assertEqual(self.studio.post(path, {
+            **decision, "revision": 2, "status": "resolved", "note": "Verified the remediation.",
+        })[0], 200)
+        _, report = self.studio.get(f"{path}?report=json")
+        case = json.loads(report)["cases"][0]
+        self.assertEqual(case["status"], "resolved")
+        self.assertTrue(case["stale"])
+        self.assertEqual([event["to"] for event in case["history"]], ["investigating", "confirmed", "resolved"])
+        _, markdown = self.studio.get(f"{path}?report=md")
+        self.assertIn("Security assessment handoff", markdown)
+        self.assertIn("Verified the remediation.", markdown)
+
+    def test_investigation_ai_draft_requires_snapshot_citations(self) -> None:
+        path = "/api/v1/studio/investigations"
+        _, queue = self.studio.get(path)
+        finding = json.loads(queue)["items"][0]
+        _, detail = self.studio.get(f"{path}?id={quote(finding['id'])}")
+        basis = json.loads(detail)["current"]
+        ref = basis["evidence"][0]
+        request = {"id": finding["id"], "fingerprint": basis["fingerprint"]}
+        with mock.patch("secdiagram_core.server.generate_narrative", return_value=f"Review [[{ref}]].") as model:
+            status, payload = self.studio.post(f"{path}/draft", request)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)["citations"], [ref])
+            graph = model.call_args.args[0]
+            self.assertEqual(len(graph.findings), 1)
+            self.assertFalse(graph.nodes)
+            self.assertEqual(model.call_args.kwargs["base_url"], "http://127.0.0.1:11434")
+            model.return_value = "Unsupported claim [[made_up.py:1]]."
+            self.assertEqual(self.studio.post(f"{path}/draft", request)[0], 502)
+        _, report = self.studio.get(f"{path}?report=json")
+        self.assertEqual(json.loads(report)["cases"], [])
+
     def test_studio_assets_and_status(self) -> None:
         status, html = self.studio.get("/studio")
         self.assertEqual(status, 200)
@@ -353,6 +415,9 @@ class StudioReadOnlyTests(unittest.TestCase):
 
             status, _ = studio.post("/api/v1/studio/handoff", {"write": True})
             self.assertEqual(status, 403)
+            status, _ = studio.post("/api/v1/studio/investigations")
+            self.assertEqual(status, 403)
+            self.assertEqual(studio.get("/api/v1/studio/investigations?report=json")[0], 200)
 
             self.assertFalse((studio.root / ".secdiagram" / "studio" / "sdlc.json").exists())
         finally:

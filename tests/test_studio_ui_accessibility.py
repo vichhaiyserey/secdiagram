@@ -82,8 +82,8 @@ class StudioAccessibilityAssetTests(unittest.TestCase):
     def test_primary_views_use_tab_semantics(self) -> None:
         tabs = [attrs for _tag, attrs in self.parser.elements if attrs.get("role") == "tab"]
         panels = [attrs for _tag, attrs in self.parser.elements if attrs.get("role") == "tabpanel"]
-        self.assertEqual(len(tabs), 5)
-        self.assertEqual(len(panels), 5)
+        self.assertEqual(len(tabs), 6)
+        self.assertEqual(len(panels), 6)
         panel_ids = {panel.get("id") for panel in panels}
         tab_ids = {tab.get("id") for tab in tabs}
         for tab in tabs:
