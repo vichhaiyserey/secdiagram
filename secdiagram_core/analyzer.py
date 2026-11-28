@@ -341,6 +341,9 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             list(external_summaries) + list(runtime_summaries),
             key=lambda item: (str(item.get("source") or ""), str(item.get("file") or "")),
         )
+        report_files = {item["source"]: item["file"] for item in report_summaries}
+        for finding in [*runtime_findings, *external]:
+            finding.metadata.setdefault("report", report_files.get(finding.source))
         if report_summaries:
             graph.meta["external_reports"] = report_summaries
         if runtime_summaries:
@@ -397,14 +400,12 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         if not path.startswith(("path filter:", "ignored directory:")):
             diagnostics.append(diagnostic("skipped_path", path, "Path was not analyzed", "Review the skip reason and adjust permissions or scan limits."))
     languages: dict[str, int] = {}
+    source_paths: dict[str, list[str]] = {}
     for rel in repo.rel_files:
-        name = rel.rsplit("/", 1)[-1]
-        if "." not in name:
-            continue
-        suffix = "." + name.rsplit(".", 1)[-1].lower()
-        language = LANGUAGE_BY_SUFFIX.get(suffix)
+        language = LANGUAGE_BY_SUFFIX.get(Path(rel).suffix.lower())
         if language:
             languages[language] = languages.get(language, 0) + 1
+            source_paths.setdefault(language, []).append(rel)
     languages = dict(sorted(languages.items()))
     parsed_paths = {path for path, index in indexes.items() if not index.error}
     parsed_paths.update(java_index.files)
@@ -414,7 +415,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         if language and rel not in parsed_paths and rel not in parse_errors:
             diagnostics.append(diagnostic(
                 "not_parsed", rel, f"No architecture index produced for {language} source",
-                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP, Go and Rust; check file size and syntax or supply an indexer plugin.",
+                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP, Go, Dart and Rust; check file size and syntax or supply an indexer plugin.",
             ))
     if not parsed_paths:
         diagnostics.append(diagnostic("empty_project", ".", "No supported source files were parsed",
@@ -458,6 +459,24 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             "exclude": sorted(config.exclude),
             "min_confidence": config.min_confidence,
             "analysis": {
+                "graph_validation_errors": graph.validation_errors(),
+                "coverage": {
+                    "scope": "discovered_source_files",
+                    "security_enabled": config.security,
+                    "by_language": {
+                        language: {
+                            "discovered": len(paths),
+                            "indexed": sum(path in parsed_paths for path in paths),
+                            "unindexed": sorted(set(paths) - parsed_paths),
+                            "partial": sorted(
+                                path for path in paths
+                                if path in polyglot_index.files and polyglot_index.files[path].diagnostics
+                            ),
+                            "security_supported": language in SECURITY_LANGUAGES,
+                        }
+                        for language, paths in sorted(source_paths.items())
+                    },
+                },
                 "unresolved_count": graph.meta.get("unresolved_count", 0),
                 "truncated": graph.meta.get("truncated", False),
                 "dropped_nodes": graph.meta.get("dropped_nodes", 0),

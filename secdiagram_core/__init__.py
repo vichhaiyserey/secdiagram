@@ -11,6 +11,8 @@ SCHEMA_FEATURES = (
     "finding.rule/v1",
     "finding.provenance/v1",
     "finding.remediation/v1",
+    "finding.provenance/v2",
+    "analysis.coverage/v1",
 )
 
 from .analyzer import AnalysisConfig, AnalysisResult, analyze, run_analysis

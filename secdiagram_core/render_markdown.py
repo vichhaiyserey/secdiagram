@@ -458,10 +458,18 @@ def render_markdown(
     unsupported = meta.get("unsupported_security_languages") or []
     if unsupported:
         lines.append(
-            "- Security rules cover Python, Java, C#, JavaScript/TypeScript, PHP, Go and Rust; no checks were run for: "
+            "- Built-in source security rules are unavailable for "
             + ", ".join(f"`{_esc(name)}`" for name in unsupported)
             + "."
         )
+    by_language = (analysis.get("coverage") or {}).get("by_language") or {}
+    if by_language:
+        coverage = ", ".join(
+            f"{_esc(language)} {row['indexed']}/{row['discovered']}"
+            + (f" ({len(row['partial'])} partial)" if row["partial"] else "")
+            for language, row in sorted(by_language.items())
+        )
+        lines.append(f"- Indexed source files by language: {coverage}.")
     if meta.get("config_hash"):
         lines.append(
             f"- Configuration fingerprint: `{meta['config_hash']}`; commit: "

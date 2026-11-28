@@ -127,7 +127,7 @@ print(deps.graph.meta["dependency_reports"])
 
 | Ecosystem | Manifests Inspected | Architectural & Security Elements Detected |
 | :--- | :--- | :--- |
-| **.NET (C# / F#)** | `*.sln`, `*.csproj`, `*.fsproj`, `*.cs` | Project dependencies, ASP.NET Core controllers & Minimal APIs (routes, `[Authorize]`), EF Core DbContexts, MediatR CQRS, constructor DI; interprocedural taint to SQL, command, SSRF, path, redirect sinks; JWT/CORS/CSRF/cookie/XXE checks |
+| **.NET (C#)** | `*.sln`, `*.csproj`, `*.fsproj`, `*.cs` | Project metadata and C# source indexing for ASP.NET Core, EF Core, and MediatR. Selected taint and configuration checks. |
 | **Node.js / TypeScript** | `package.json`, workspaces, `schema.prisma`, `*.js`/`*.ts` | Express, Fastify, Koa, Hono, NestJS, Next.js routes & auth middleware; Prisma, TypeORM, Mongoose; interprocedural taint to SQL/NoSQL, `child_process`, `eval`, XSS, path, SSRF sinks; prototype pollution; JWT/CORS/cookie checks |
 | **PHP** | `composer.json`, `*.php` | Laravel routes & middleware, Symfony `#[Route]`/`#[IsGranted]`, Slim, legacy page scripts; constructor DI; taint to SQL, `system`/`exec`, `include`, `unserialize`, XSS, path, SSRF; CSRF/CORS/cookie/XXE checks |
 | **Go** | `go.mod`, `*.go` | `net/http` (incl. Go 1.22 `"GET /path"`), Gin, Echo, Chi routes & auth middleware; structs, receiver methods, `NewX` injection; taint to SQL, `exec.Command`, path, SSRF, XSS; JWT/CORS/cookie/TLS checks |
@@ -155,7 +155,8 @@ Image rendering defaults to local `mmdc`; HTTP rendering requires an explicit pr
 For large repositories, combine repeatable `--include`/`--exclude` filters with the
 incremental cache and configurable input limits. See the [CLI reference](docs/CLI_REFERENCE.md).
 
-By default, all outputs are written deterministically to `<repo>/.secdiagram/`:
+The default formats are `json,md,mermaid`. Artifacts go to `<repo>/.secdiagram/` unless
+`--out` is supplied. Select additional outputs using `--format` or the corresponding flags.
 
 - `diagram-highlevel.mmd` / `.png` — High-level C4 system tier diagram (`secdiagram.com` style).
 - `diagram.mmd` / `.png` — Detailed architecture flowchart and component relationships (taint paths highlighted in red).
@@ -171,6 +172,31 @@ By default, all outputs are written deterministically to `<repo>/.secdiagram/`:
 - `SECURITY_REVIEW.md` / `security-report.html` — Standalone security review (`--security-report md|html|both`).
 - `NARRATIVE.md` — Optional evidence-grounded AI review (`--llm` / `--ollama`).
 - `security.baseline.json` — Accepted-findings baseline (`--create-baseline`, then `--baseline`).
+
+### Analysis coverage and evidence
+
+`graph.json` records per-language source coverage in `meta.analysis.coverage`.
+The denominator is recognized source files admitted by discovery. `indexed` counts
+files with a built-in index, including partial indexes listed in `partial`.
+`unindexed` lists admitted source files with no index. Discovery skips and parse
+errors are tracked separately. `security_supported` indicates built-in heuristic
+rule availability for a language. The scan-wide `security_enabled` flag records
+whether those rules were enabled.
+
+Graph schema version 1 remains readable by existing consumers. Check
+`schema_features` for additive fields. `Graph.validation_errors()` checks graph
+integrity, and the JSON CLI summary exposes diagnostics under `health`.
+
+Finding provenance in graph JSON and SARIF records the detector, origin,
+evidence locations, trace, and report name and external ID when available.
+Validation starts at `unverified`. `advisory_corroborated` means a supplied
+advisory matched the finding. `runtime_observed` means a supplied runtime
+scanner reported the finding. These statuses describe the evidence
+available to the scan.
+
+Run `python -m tests.test_analysis_trust` for corpus precision and recall.
+The metrics cover labeled fixture files and count unique category, path, and
+primary line matches. See [corpus scope](tests/fixtures/security_corpus/README.md).
 
 ---
 
