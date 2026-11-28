@@ -337,6 +337,10 @@ def render_sarif(graph: Graph, skip_baseline: bool = False) -> str:
             result["properties"]["rule"] = finding.rule
         if finding.provenance:
             result["properties"]["provenance"] = finding.provenance
+        if context := finding.metadata.get("application_context"):
+            result["properties"]["applicationContext"] = context
+        if factors := (finding.metadata.get("risk") or {}).get("factors"):
+            result["properties"]["riskFactors"] = factors
         if finding.remediation:
             result["properties"]["remediation"] = finding.remediation
         if finding.external_id:
@@ -452,6 +456,7 @@ def render_sarif(graph: Graph, skip_baseline: bool = False) -> str:
                 "properties": {
                     "coverage": coverage,
                     "baseline": baseline or None,
+                    **({"application": graph.meta["application"]} if "application" in graph.meta else {}),
                     **({"policy": policy_meta} if policy_meta else {}),
                 },
             }

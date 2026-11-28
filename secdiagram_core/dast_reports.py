@@ -758,6 +758,7 @@ def _merge_observation(
         ("methods", observation.method),
         ("params", observation.param),
         ("paths", observation.path),
+        ("matched_routes", observation.matched_route),
     ):
         if not value:
             continue
@@ -827,6 +828,7 @@ def correlate_runtime(
             "methods": sorted(aggregate.get("methods", [])),
             "params": sorted(aggregate.get("params", []))[:MAX_RUNTIME_PARAMS],
             "paths": sorted(aggregate.get("paths", []))[:MAX_RUNTIME_PARAMS],
+            "matched_routes": sorted(aggregate.get("matched_routes", [])),
         }
     confirmed = 0
     static_observed = 0
