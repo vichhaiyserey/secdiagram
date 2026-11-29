@@ -80,6 +80,10 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
         from .cli_doctor import doctor_main
 
         return doctor_main(argv[1:])
+    if argv and argv[0] == "setup-scanners":
+        from .cli_setup import setup_main
+
+        return setup_main(argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -181,6 +185,48 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
     for value in args.advisory_db:
         if not _normalize_cli_path(value).exists():
             return fail(f"--advisory-db path does not exist: {value}; supply a local advisory export")
+    if args.offline and args.fetch_kev:
+        summary["error"] = "--fetch-kev requires network access and cannot be used with --offline"
+        print(f"secdiagram: {summary['error']}", file=sys.stderr)
+        return 2
+    if (args.run_trivy or args.fetch_kev) and not args.dry_run:
+        from .external_setup import (
+            KEV_URL,
+            ExternalSetupError,
+            confirm_action,
+            fetch_kev,
+            find_trivy,
+            run_trivy_fs,
+        )
+
+        scans_dir = out / "scans"
+        caution: list[str] = []
+        if args.run_trivy:
+            trivy_bin = find_trivy()
+            mode_note = "offline DB (--skip-db-update --offline-scan)" if args.offline else "may update Trivy DB over HTTPS"
+            caution.append(
+                f"Run '{trivy_bin.as_posix() if trivy_bin else 'trivy'} fs --scanners vuln' on {root.as_posix()} "
+                f"({mode_note}) -> {scans_dir.as_posix()}"
+            )
+        if args.fetch_kev:
+            caution.append(f"Download CISA KEV JSON from {KEV_URL} -> {(scans_dir / 'kev.json').as_posix()}")
+        if not confirm_action(caution, yes=args.yes):
+            return fail("external scanner/feed action cancelled by user")
+        try:
+            if args.run_trivy:
+                progress("external trivy scan")
+                trivy_path, sbom_path = run_trivy_fs(root, scans_dir, offline=args.offline)
+                if not args.trivy_report:
+                    args.trivy_report = str(trivy_path)
+                if not args.sbom:
+                    args.sbom = str(sbom_path)
+            if args.fetch_kev:
+                progress("fetch CISA KEV")
+                kev_path = scans_dir / "kev.json"
+                fetch_kev(kev_path)
+                args.advisory_db.append(str(kev_path))
+        except ExternalSetupError as exc:
+            return fail(str(exc))
     if args.dry_run:
         progress("discovery")
         try:
