@@ -137,6 +137,17 @@ view. The **Diagram** tab still provides the existing Mermaid views and exports.
    Both report the recorded decisions and flag cases whose scan evidence changed
    or disappeared.
 
+For a false positive, select the cited location, choose **False positive**,
+explain the decision, and save. A saved disposition hides that finding from
+**Active findings** while its recorded evidence matches. **Dismissed and
+historical** shows previous decisions. Choose **Investigating** to reopen a
+case. Changed evidence returns to the active queue for review.
+
+Studio decisions apply to the repository’s investigation queue. For CI
+suppression, review the finding fingerprint in a governed
+[`--baseline` file](CLI_REFERENCE.md) and record an owner, reason, approval,
+and expiry. Keep eligible findings visible in audit output.
+
 Decisions are stored in `.secdiagram/studio/investigations.json` under the served
 repository, including attribution, timestamps, and selected citations. A stale
 save requires reloading the finding. A missing finding remains visible in the

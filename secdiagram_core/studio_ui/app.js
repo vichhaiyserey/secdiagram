@@ -204,14 +204,15 @@ async function loadInvestigationDiagram(finding = "") {
 async function loadInvestigations() {
   const request = ++investigationQueueRequest;
   const query = new URLSearchParams({
-    offset: String(investigationOffset), q: $("#investigation-query").value.trim(), component: investigationComponent,
+    offset: String(investigationOffset), q: $("#investigation-query").value.trim(),
+    component: investigationComponent, scope: $("#investigation-scope").value,
   });
   try {
     const result = await api(`${investigationApi}?${query}`);
     if (request !== investigationQueueRequest) return;
     $("#investigation-list").replaceChildren(...result.items.map((item) => el("button", {
       class: "btn", type: "button", "aria-pressed": String(item.id === investigationSelection),
-      text: `${item.title} · ${item.severity} · ${formatStatus(item.status)}${item.current ? "" : " · historical"}`,
+      text: `${item.title} · ${item.severity} · ${formatStatus(item.status)}${item.tier ? " · " + formatStatus(item.tier) : ""}${item.current ? "" : " · historical"}`,
       onclick: () => selectInvestigation(item.id),
     })));
     $("#investigation-prev").disabled = investigationOffset === 0;
@@ -260,6 +261,9 @@ function renderInvestigation(view) {
     el("p", { class: "muted", text: [basis.severity, formatStatus(view.status),
       basis.risk?.priority ? `${basis.risk.priority} · ${basis.risk.score}/10` : ""].filter(Boolean).join(" · ") }),
     view.stale ? el("p", { class: "note", text: "Recorded evidence differs from the current scan or the finding is absent." }) : null,
+    view.read_only ? el("p", { class: "note", text: "This Studio session is read-only. Open a writable session to record a decision." }) : null,
+    basis.credential_triage ? el("p", { class: "note", text:
+      `${formatStatus(basis.credential_triage.tier)}. ${basis.credential_triage.reason}` }) : null,
     el("p", { text: basis.recommendation || "" }),
     el("ul", {}, ...(basis.routes || []).map((route) => el("li", {
       text: `${route.method} ${route.path} · ${route.authentication} auth`,
@@ -285,13 +289,18 @@ function renderInvestigation(view) {
           id: view.id, revision: view.revision, fingerprint: basis.fingerprint, status: disposition.value,
           note: note.value, evidence: $$("input:checked", evidence).map((checkbox) => checkbox.value),
         } });
-        if (investigationSelection === view.id) await selectInvestigation(view.id);
+        if (investigationSelection === view.id) {
+          investigationOffset = 0;
+          await selectInvestigation(view.id);
+          toast("Decision saved");
+        }
       } catch (error) {
         status.textContent = error.message;
       } finally {
         save.disabled = false;
       }
-    } }, disposition, note, save));
+    } }, el("p", { class: "note", text: "For a false positive, select the evidence, explain why it is harmless, and save. Find it again under Dismissed and historical to reopen it." }),
+    disposition, note, save));
   }
   if (view.current && basis.evidence.length) {
     const draft = el("pre", { class: "code hidden", tabindex: "0", "aria-label": "AI investigation draft" });
@@ -1134,6 +1143,10 @@ function bindEvents() {
   $("#handoff-write").addEventListener("click", () => previewHandoff(true));
   $("#investigation-search").addEventListener("submit", (event) => {
     event.preventDefault();
+    investigationOffset = 0;
+    loadInvestigations();
+  });
+  $("#investigation-scope").addEventListener("change", () => {
     investigationOffset = 0;
     loadInvestigations();
   });

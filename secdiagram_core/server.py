@@ -1038,7 +1038,10 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
                     offset = max(0, int(query.get("offset", ["0"])[0]))
                     search = query.get("q", [""])[0].strip().lower()[:200]
                     component = query.get("component", [""])[0]
-                    self._send_json(200, investigation.queue(graph, cases, offset, 30, search, component))
+                    scope = query.get("scope", ["active"])[0]
+                    if scope not in {"active", "dismissed", "all"}:
+                        raise ValueError("Choose active, dismissed, or all findings.")
+                    self._send_json(200, investigation.queue(graph, cases, offset, 30, search, component, scope))
             except KeyError:
                 self._send_json(404, {"error": "NotFound", "message": "Finding is unavailable."})
             except (OSError, ValueError) as exc:

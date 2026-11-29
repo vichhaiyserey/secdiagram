@@ -139,6 +139,34 @@ class StudioServerTests(unittest.TestCase):
         _, report = self.studio.get(f"{path}?report=json")
         self.assertEqual(json.loads(report)["cases"], [])
 
+    def test_false_positive_can_be_recorded_from_open_and_reopened(self) -> None:
+        path = "/api/v1/studio/investigations"
+        _, queue = self.studio.get(path)
+        finding = json.loads(queue)["items"][0]
+        _, detail = self.studio.get(f"{path}?id={quote(finding['id'])}")
+        view = json.loads(detail)
+        basis = view["current"]
+        decision = {
+            "id": finding["id"], "revision": 0, "fingerprint": basis["fingerprint"],
+            "status": "false_positive", "note": "Reviewed this synthetic case.", "evidence": basis["evidence"][:1],
+        }
+        self.assertEqual(self.studio.post(path, decision)[0], 200)
+        _, active = self.studio.get(path)
+        self.assertNotIn(finding["id"], {row["id"] for row in json.loads(active)["items"]})
+        _, dismissed = self.studio.get(f"{path}?scope=dismissed")
+        self.assertIn(finding["id"], {row["id"] for row in json.loads(dismissed)["items"]})
+        graph = self.studio.server.platform_state.get_analysis().graph
+        current = next(item for item in graph.findings if item.id == finding["id"])
+        original_title = current.title
+        current.title = "Changed finding evidence"
+        _, active = self.studio.get(path)
+        self.assertIn(finding["id"], {row["id"] for row in json.loads(active)["items"]})
+        self.assertEqual(self.studio.post(path, {**decision, "revision": 1, "status": "investigating"})[0], 409)
+        current.title = original_title
+        self.assertEqual(self.studio.post(path, {**decision, "revision": 1, "status": "investigating"})[0], 200)
+        _, active = self.studio.get(path)
+        self.assertIn(finding["id"], {row["id"] for row in json.loads(active)["items"]})
+
     def test_studio_assets_and_status(self) -> None:
         status, html = self.studio.get("/studio")
         self.assertEqual(status, 200)

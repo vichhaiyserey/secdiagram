@@ -208,6 +208,20 @@ secdiagram --dir . --policy shadow --format sarif,json
 secdiagram --dir . --policy strict --format sarif,json
 ```
 
+### Review credential candidates and suppress reviewed findings
+
+The architecture report groups generic credential assignments under
+**Credential assignments to review**. JSON and SARIF carry the triage tier and
+its explanation. Provider-format matches can rank higher, and their current
+validity remains unknown. In Studio, **False positive** records a local decision
+and moves the finding out of the active queue while the recorded evidence matches.
+
+For CI, generate a draft with `secdiagram --dir . --offline --create-baseline
+--baseline security.baseline.json`. Keep only reviewed entries and fill in the
+reason, owner, approver, ticket, and expiry. Pass the reviewed file explicitly to
+the scan using `--baseline security.baseline.json`. The draft initially lists
+current findings, so review its contents before enabling it in CI.
+
 ### External Scanner Ingestion with CycloneDX VEX Export
 ```bash
 secdiagram --dir . --sonarqube-report sonar.json --xray-report xray.json --format vex

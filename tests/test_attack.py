@@ -235,7 +235,11 @@ class PolicyGateTests(unittest.TestCase):
         self.assertEqual({e.technique for e in policy_violations(evals, policy)}, {"T1040"})
 
     def test_summary_renders_violations_and_pass(self) -> None:
-        evals = evaluate_attack(_graph_with(None, ("secret",)))
+        graph = _graph_with(None, ("secret",))
+        graph.findings[0].metadata["secret_kind"] = "provider_token"
+        graph.findings[0].severity = "high"
+        score_findings(graph)
+        evals = evaluate_attack(graph)
         policy = parse_policy(DEFAULT_POLICY_YAML)
         report = render_attack_summary(evals, policy, policy_violations(evals, policy))
         self.assertIn("T1552", report)

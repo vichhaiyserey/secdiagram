@@ -33,6 +33,7 @@ from typing import Any
 
 from .application_context import annotate_application_context
 from .assessment import canonical_exposure, canonical_reachability, is_public_client_identifier
+from .credentials import credential_evidence
 from .exploitability import assess_graph
 from .model import Finding, Graph, Node
 from .taint_flows import TaintFlow, build_taint_flows
@@ -172,8 +173,10 @@ def score_finding(graph: Graph, finding: Finding, flow: TaintFlow | None) -> Ris
         # must not treat an unknown exposure as merely theoretical.
         evidence, evidence_factor = "runtime-observed", 1.0
     elif finding.category == "secret":
-        # A credential in source is definitive: anyone with the repo or image has it.
-        evidence, evidence_factor = "credential-in-source", 0.95
+        evidence, evidence_factor = (
+            ("credential-in-source", 0.95) if credential_evidence(finding)["tier"] == "fix_first"
+            else ("credential-like-assignment", 0.40)
+        )
         impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
     elif finding.category in CONFIG_CATEGORIES:
         # Application-wide configuration: reachable wherever the app is.
@@ -219,6 +222,10 @@ def score_findings(graph: Graph, flows: list[TaintFlow] | None = None) -> list[t
     flow_by_finding = {flow.finding.id: flow for flow in flows}
     ranked: list[tuple[Finding, RiskScore]] = []
     for finding in graph.sorted_findings():
+        if credential := credential_evidence(finding):
+            finding.metadata["credential_triage"] = credential
+            if credential["tier"] == "needs_review" and finding.source == "secdiagram" and finding.severity == "high":
+                finding.severity = "medium"
         risk = score_finding(graph, finding, flow_by_finding.get(finding.id))
         finding.metadata["risk"] = risk.to_dict()
         ranked.append((finding, risk))
