@@ -1,0 +1,113 @@
+{
+  "name": "secdiagram",
+  "displayName": "secdiagram — Architecture & Security",
+  "description": "Offline-first deterministic architecture diagrams, SAST, SCA correlation, and MITRE ATT&CK audit gates.",
+  "version": "0.5.0",
+  "publisher": "vichhaiyserey",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vichhaiyserey/secdiagram.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "secdiagram.analyzeWorkspace",
+        "title": "secdiagram: Analyze Workspace"
+      },
+      {
+        "command": "secdiagram.analyzeHighLevel",
+        "title": "secdiagram: Analyze (High-Level)"
+      },
+      {
+        "command": "secdiagram.audit",
+        "title": "secdiagram: Audit (ATT&CK Gate)"
+      },
+      {
+        "command": "secdiagram.doctor",
+        "title": "secdiagram: Doctor"
+      },
+      {
+        "command": "secdiagram.exportSchema",
+        "title": "secdiagram: Export Schema"
+      },
+      {
+        "command": "secdiagram.fullScanWithExternal",
+        "title": "secdiagram: Full Scan (Trivy + CISA KEV)"
+      }
+    ],
+    "configuration": {
+      "title": "secdiagram",
+      "properties": {
+        "secdiagram.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a Python 3.10+ interpreter with secdiagram installed (auto-detected if empty)."
+        },
+        "secdiagram.outputDir": {
+          "type": "string",
+          "default": ".secdiagram",
+          "description": "Output directory relative to the workspace root."
+        },
+        "secdiagram.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Glob patterns excluded from analysis (e.g. tests/**)."
+        },
+        "secdiagram.maxFiles": {
+          "type": "number",
+          "default": 10000,
+          "description": "Maximum selected source files (0 disables)."
+        },
+        "secdiagram.maxFileBytes": {
+          "type": "number",
+          "default": 2097152,
+          "description": "Maximum bytes per input file (0 disables)."
+        },
+        "secdiagram.maxTotalBytes": {
+          "type": "number",
+          "default": 67108864,
+          "description": "Maximum total input bytes (0 disables)."
+        },
+        "secdiagram.scanTimeout": {
+          "type": "number",
+          "default": 300,
+          "description": "Scan timeout in seconds (0 disables)."
+        },
+        "secdiagram.maxMemoryMb": {
+          "type": "number",
+          "default": 1024,
+          "description": "Soft process memory ceiling in MiB (0 disables)."
+        },
+        "secdiagram.maxOutputBytes": {
+          "type": "number",
+          "default": 67108864,
+          "description": "Maximum bytes per written output file (0 disables)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npm run compile && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "@types/vscode": "1.85.0",
+    "@vscode/vsce": "3.2.2",
+    "typescript": "5.7.2"
+  }
+}
