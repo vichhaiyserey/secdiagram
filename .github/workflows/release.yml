@@ -6,8 +6,7 @@ on:
       - "v*"
       - "[0-9]*"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,6 +20,8 @@ env:
 jobs:
   verify:
     name: Verify tag is on main
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -55,6 +56,8 @@ jobs:
 
   test:
     name: Unit tests
+    permissions:
+      contents: read
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -75,6 +78,8 @@ jobs:
 
   build:
     name: Build Python distributions
+    permissions:
+      contents: read
     needs: [verify, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -176,6 +181,8 @@ jobs:
   # cache, so the pushed layers are the ones that were scanned.
   docker-publish:
     name: Publish Docker Hub image
+    permissions:
+      contents: read
     needs: [build, docker-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 60

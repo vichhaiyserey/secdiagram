@@ -13,6 +13,7 @@ from secdiagram_core.high_level import build_high_level_architecture
 from secdiagram_core.model import Graph
 from secdiagram_core.polyglot_index import (
     PolyglotIndex,
+    _decorator_auth,
     _views,
     build_polyglot_graph,
     parse_polyglot_file,
@@ -24,6 +25,38 @@ from secdiagram_core.taint_flows import build_taint_flows, render_taint_mermaid
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "polyglot"
 
 _RESULTS: dict[str, AnalysisResult] = {}
+
+
+class AuthorizationMarkerTests(unittest.TestCase):
+    def test_anonymous_markers_require_expected_context(self) -> None:
+        examples = (
+            ("AllowAnonymous", "anonymous"),
+            ("@Public()", "anonymous"),
+            ("@SkipAuth()", "anonymous"),
+            ("@PermitAll", "anonymous"),
+            ("#[IsGranted('PUBLIC_ACCESS')]", "anonymous"),
+            ('#[IsGranted(attribute: "IS_AUTHENTICATED_ANONYMOUSLY")]', "anonymous"),
+            ("#[IsGranted('ROLE_PUBLIC_ACCESS_REVIEW')]", "required"),
+            ("#[Route('/PUBLIC_ACCESS/status')]", ""),
+            ("@PublicPreview()", ""),
+        )
+        for decorator, expected in examples:
+            with self.subTest(decorator=decorator):
+                self.assertEqual(_decorator_auth([decorator]), expected)
+
+    def test_symfony_route_preserves_its_explicit_policy(self) -> None:
+        parsed = parse_polyglot_file("ReportController.php", """<?php
+class ReportController {
+    #[Route('/report', methods: ['GET'])]
+    #[IsGranted('ROLE_PUBLIC_ACCESS_REVIEW')]
+    public function show(): string {
+        return 'report';
+    }
+}
+""")
+        assert parsed is not None
+        handler = next(symbol for symbol in parsed.symbols if symbol.name == "show")
+        self.assertEqual(handler.auth, "required")
 
 
 def _analyze(name: str) -> AnalysisResult:
