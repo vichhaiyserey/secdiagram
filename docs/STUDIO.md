@@ -5,6 +5,9 @@ browser workspace for architecture and security reviews. It follows the deployme
 Unsloth Studio -- a per-user home, a private virtual environment, and local launch scripts --
 while preserving secdiagram's core guarantee: **the runtime is Python standard library only**.
 
+See [runtime prerequisites and evidence coverage](RUNTIME_PREREQUISITES.md) for
+permissions, local rendering, model access, and the scope of Studio scans.
+
 The Studio UI is a dependency-free HTML/CSS/JavaScript single-page app. It is served by the
 existing hardened platform server, so there is no FastAPI, React, npm runtime, or CDN request
 in the analysis path.

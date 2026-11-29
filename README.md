@@ -45,6 +45,10 @@
 
 Because `secdiagram` requires **only the Python standard library**, run it directly without installing third-party dependencies:
 
+See [runtime prerequisites and evidence coverage](docs/RUNTIME_PREREQUISITES.md)
+for operating permissions, optional renderers and AI providers, and current
+vulnerability evidence.
+
 ```bash
 # Analyze current repository and generate detailed architecture diagrams:
 python secdiagram.py --dir="."
