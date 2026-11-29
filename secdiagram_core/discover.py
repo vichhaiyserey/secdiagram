@@ -51,6 +51,9 @@ SKIP_DIRS = {
     ".pub-cache",
     "obj",
     "Pods",
+    ".build",
+    "DerivedData",
+    "xcuserdata",
 }
 SKIP_DIRS_LOWER = frozenset(name.lower() for name in SKIP_DIRS)
 
@@ -97,6 +100,8 @@ def _skipped_dir(name: str) -> bool:
 
 def _skipped_file(name: str) -> bool:
     lower = name.lower()
+    if lower == "podfile.lock":
+        return False
     if lower.endswith(SKIP_FILE_SUFFIXES):
         return True
     return any(fnmatch.fnmatch(lower, pattern) for pattern in GENERATED_FILE_PATTERNS)

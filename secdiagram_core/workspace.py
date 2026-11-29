@@ -434,6 +434,14 @@ def _detect_role_from_pubspec(repo_path: Path) -> tuple[str, float, list[str]]:
     return "library", 0.7, ["Dart pubspec.yaml"]
 
 
+def _detect_role_from_swift(repo_path: Path) -> tuple[str, float, list[str]]:
+    if any(repo_path.glob("*.xcodeproj/project.pbxproj")) or (repo_path / "Podfile").is_file():
+        return "frontend", 0.85, ["Xcode project or CocoaPods app manifest"]
+    if (repo_path / "Package.swift").is_file():
+        return "library", 0.7, ["Swift Package.swift"]
+    return "unknown", 0.0, []
+
+
 def _detect_role_from_infra(repo_path: Path) -> tuple[str, float, list[str]]:
     """Detect infrastructure repos from Terraform, Helm, K8s manifests, Dockerfiles."""
     evidence: list[str] = []
@@ -535,6 +543,7 @@ def detect_repo_role(
         _detect_role_from_go,
         _detect_role_from_cargo,
         _detect_role_from_pubspec,
+        _detect_role_from_swift,
         _detect_role_from_infra,
     ]
 
@@ -984,16 +993,16 @@ def discover_workspace(
     _source_indicators = {
         "package.json", "pyproject.toml", "setup.py", "setup.cfg",
         "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
-        "composer.json", "Cargo.toml", "pubspec.yaml", "Gemfile",
+        "composer.json", "Cargo.toml", "pubspec.yaml", "Gemfile", "Package.swift", "Podfile",
         "Chart.yaml",  # Helm
     }
     _source_suffixes = {
-        ".py", ".js", ".ts", ".java", ".cs", ".go", ".php", ".rb", ".rs", ".dart",
+        ".py", ".js", ".ts", ".java", ".cs", ".go", ".php", ".rb", ".rs", ".dart", ".swift",
         ".tf",  # Terraform
     }
 
     for d in dirs:
-        if any((d / indicator).is_file() for indicator in _source_indicators):
+        if any((d / indicator).is_file() for indicator in _source_indicators) or any(d.glob("*.xcodeproj/project.pbxproj")):
             repo_dirs.append(d)
             continue
         # Check for source files in top-level

@@ -13,6 +13,7 @@ SCHEMA_FEATURES = (
     "finding.remediation/v1",
     "finding.provenance/v2",
     "analysis.coverage/v1",
+    "analysis.swift/v1",
     "analysis.application/v1",
     "finding.application_context/v1",
 )

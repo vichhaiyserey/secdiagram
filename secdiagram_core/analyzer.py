@@ -37,6 +37,7 @@ from .resolver import Resolver
 from .risk import score_findings
 from .sca import build_dependency_reachability, check_package_reachable
 from .security import analyze as analyze_security
+from .swift_ios import index_ios
 from .taint_flows import annotate_flows
 from .threat_model import build_threat_model, summarize_threat_model
 
@@ -66,7 +67,7 @@ LANGUAGE_BY_SUFFIX = {
     ".swift": "swift",
 }
 
-SECURITY_LANGUAGES = ("csharp", "dart", "go", "java", "javascript", "php", "python", "rust", "typescript")
+SECURITY_LANGUAGES = ("csharp", "dart", "go", "java", "javascript", "php", "python", "rust", "swift", "typescript")
 
 
 @dataclass(slots=True)
@@ -281,6 +282,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
 
     if polyglot_index.files:
         build_polyglot_graph(graph, polyglot_index)
+    ios_findings = index_ios(repo.root, repo.rel_files, polyglot_index, graph, security=config.security)
 
     packages, dependency_warnings = pub_inventory(repo.root, repo.rel_files)
     add_inventory(graph, packages)
@@ -299,7 +301,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             plugin_errors.append(_plugin_error("indexer", custom_indexer.name, exc, repo.root))
 
     stage("threat analysis")
-    findings: list[Finding] = []
+    findings: list[Finding] = list(ios_findings)
     runtime_observations: list[RuntimeObservation] = []
     runtime_summaries: list[dict[str, Any]] = []
     dependency_findings: list[Finding] = []
@@ -415,7 +417,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         if language and rel not in parsed_paths and rel not in parse_errors:
             diagnostics.append(diagnostic(
                 "not_parsed", rel, f"No architecture index produced for {language} source",
-                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP, Go, Dart and Rust; check file size and syntax or supply an indexer plugin.",
+                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP, Go, Dart, Rust and Swift; check file size and syntax or supply an indexer plugin.",
             ))
     if not parsed_paths:
         diagnostics.append(diagnostic("empty_project", ".", "No supported source files were parsed",

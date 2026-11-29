@@ -28,7 +28,7 @@ def component_ids(finding: Finding) -> set[str]:
 
 
 def _lane(node: Node, asset_kind: str) -> int:
-    if node.kind in {"endpoint", "task", "cli"} or node.attrs.get("routes"):
+    if node.kind in {"endpoint", "task", "cli"} or node.attrs.get("routes") or node.attrs.get("role") == "mobile_entrypoint":
         return 0
     if asset_kind in {"data", "messaging"} or node.kind in {"database", "table", "queue"}:
         return 2

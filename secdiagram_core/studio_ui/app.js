@@ -471,6 +471,17 @@ function renderDashboard() {
   for (const name of names) artifacts.append(el("span", { class: "chip", text: name }));
 
   const langList = $("#lang-list");
+  const swiftOverview = $("#swift-overview");
+  const swift = s?.swift;
+  swiftOverview.hidden = !swift;
+  if (swift) {
+    swiftOverview.replaceChildren(
+      el("strong", { text: "Swift / Apple platform inventory" }),
+      el("p", { text: `${swift.xcode_projects.length} Xcode projects · ${swift.packages.length} Swift packages · ${swift.dependencies.length} dependency records` }),
+      el("p", { text: swift.frameworks.join(", ") }),
+      el("p", { text: swift.localizations.length ? `Localizations: ${swift.localizations.join(", ")}` : "" }),
+    );
+  }
   if (langList) {
     langList.replaceChildren();
     const langs = s && s.languages ? s.languages : {};
