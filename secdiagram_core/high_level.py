@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .cargo_manifest import cargo_inventory
-from .model import SEVERITY_RANK, Graph, Node
+from .model import SEVERITY_RANK, Graph, Node, stable_id
 
 MODERN_HIGHLEVEL_INIT = """%%{init: {
   'theme': 'base',
@@ -783,10 +783,10 @@ def _scan_java(
     return subsystems, connections
 
 
-_POLYGLOT_LANGUAGES = frozenset({"csharp", "dart", "javascript", "typescript", "php", "go", "rust"})
+_POLYGLOT_LANGUAGES = frozenset({"csharp", "dart", "javascript", "typescript", "php", "go", "rust", "swift"})
 _NON_PYTHON_SUFFIXES = (
     ".java", ".properties", ".xml", ".gradle", ".kts", ".cs", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
-    ".mts", ".cts", ".php", ".go", ".rs", ".dart",
+    ".mts", ".cts", ".php", ".go", ".rs", ".dart", ".swift",
 )
 
 
@@ -1330,6 +1330,44 @@ def build_high_level_architecture(root: Path, graph: Graph | None = None) -> Hig
             all_connections.extend(poly_conns)
             for s in poly_subs:
                 frameworks.add(s.technology.split(" • ")[0])
+
+    if graph is not None and (
+        graph.meta.get("swift") or any(node.attrs.get("language") == "swift" for node in graph.nodes.values())
+    ):
+        languages.add("Swift")
+        frameworks.update(graph.meta.get("swift", {}).get("frameworks", []))
+        groups = {
+            "ios_entrypoint": ("ingress", "client", "iOS app entry"),
+            "view": ("gateway", "api", "SwiftUI views"),
+            "view_controller": ("gateway", "api", "UIKit view controllers"),
+            "view_model": ("services", "service", "View models"),
+            "service": ("services", "service", "Swift services"),
+            "swiftdata_model": ("data", "database", "SwiftData models"),
+            "coredata_model": ("data", "database", "Core Data models"),
+        }
+        ids: dict[str, str] = {}
+        for stereotype, (tier, kind, label) in groups.items():
+            nodes = [node for node in graph.sorted_nodes() if node.attrs.get("language") == "swift"
+                     and node.attrs.get("stereotype") == stereotype]
+            if not nodes:
+                continue
+            frameworks.update(node.attrs["framework"] for node in nodes if node.attrs.get("framework"))
+            subsystem_id = stable_id("swift-subsystem", stereotype)
+            all_subsystems.append(Subsystem(
+                subsystem_id, label, tier, kind, nodes[0].attrs.get("framework") or "Swift",
+                details=[f"{node.name} ({node.path}:{node.line})" for node in nodes[:10]],
+                path=nodes[0].path,
+            ))
+            ids.update((node.id, subsystem_id) for node in nodes)
+        for edge in graph.sorted_edges():
+            if edge.kind == "contains" and edge.src in ids and edge.dst not in ids:
+                ids[edge.dst] = ids[edge.src]
+        links = {(ids[edge.src], ids[edge.dst], edge.kind) for edge in graph.edges
+                 if edge.src in ids and edge.dst in ids and ids[edge.src] != ids[edge.dst] and edge.kind != "contains"}
+        all_connections.extend(SubsystemConnection(src, dst, kind) for src, dst, kind in sorted(links))
+        if not ids:
+            all_subsystems.append(Subsystem(stable_id("swift-subsystem", "package"), "Swift modules", "services",
+                                            "service", "Swift"))
 
     # 5. Inspect Python
     py_subs, py_conns = _scan_python_graph(root, graph, all_subsystems)

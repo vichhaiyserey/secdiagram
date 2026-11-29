@@ -831,6 +831,7 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
                 "severities": _sev_counts(graph),
                 "assessment": _assessment_counts(graph),
                 "languages": graph.meta.get("languages", {}),
+                **({"swift": graph.meta["swift"]} if "swift" in graph.meta else {}),
                 "coverage": {
                     "languages": graph.meta.get("languages", {}),
                     "security_languages": graph.meta.get("security_languages", []),

@@ -88,10 +88,13 @@ def annotate_application_context(graph: Graph, flows: list[TaintFlow]) -> None:
         }
     assets = {
         node.id: {
-            "id": node.id, "kind": _asset_kind(node), "name": node.qualname,
+            "id": node.id, "kind": "data" if node.attrs.get("stereotype") in {"swiftdata_model", "coredata_model"}
+            else _asset_kind(node),
+            "name": node.qualname,
             "feature": node.feature, "evidence": _location(node),
         }
-        for node in graph.sorted_nodes() if node.kind in _ASSET_KINDS
+        for node in graph.sorted_nodes()
+        if node.kind in _ASSET_KINDS or node.attrs.get("stereotype") in {"swiftdata_model", "coredata_model"}
     }
     asset_links: dict[str, set[str]] = defaultdict(set)
     boundary_links: dict[str, set[str]] = defaultdict(set)

@@ -1098,6 +1098,9 @@ def _flow_metadata(trace: Trace) -> list[dict[str, Any]]:
 
 def analyze_polyglot_security(graph: Graph, index: PolyglotIndex) -> list[Finding]:
     """Interprocedural taint SAST over indexed C#, JS/TS, PHP, Go and Rust files."""
+    index = PolyglotIndex({
+        path: file for path, file in index.files.items() if _family(file.language) in ASSIGN_RES
+    })
     fns = _collect_facts(graph, index)
     resolver = _Resolver(index, fns)
     for fn in fns:

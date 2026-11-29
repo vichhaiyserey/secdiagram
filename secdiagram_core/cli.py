@@ -1058,7 +1058,10 @@ def _run_workspace_mode(args: argparse.Namespace, out: Path, cache_dir: Path | N
     score_findings(graph)
     graph.meta["workspace_analysis"] = {
         "repositories": {
-            name: {"analysis": threat_analysis_context(result.graph), "commit": result.repo.commit}
+            name: {
+                "analysis": threat_analysis_context(result.graph), "commit": result.repo.commit,
+                **({"swift": result.graph.meta["swift"]} if "swift" in result.graph.meta else {}),
+            }
             for name, result in sorted(ws_result.per_repo.items())
         },
         "unavailable_repositories": sorted(role.name for role in ws_result.workspace.repos if role.name not in ws_result.per_repo),

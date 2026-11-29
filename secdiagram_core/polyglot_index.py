@@ -44,6 +44,7 @@ LANGUAGE_BY_SUFFIX: dict[str, str] = {
     ".go": "go",
     ".rs": "rust",
     ".dart": "dart",
+    ".swift": "swift",
 }
 LANGUAGE_LABELS = {
     "csharp": "C# / .NET",
@@ -53,6 +54,7 @@ LANGUAGE_LABELS = {
     "go": "Go",
     "rust": "Rust",
     "dart": "Dart / Flutter",
+    "swift": "Swift",
 }
 JS_LANGS: frozenset[str] = frozenset({"javascript", "typescript"})
 HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD")
@@ -158,6 +160,7 @@ _STARTERS = {
     "dart": re.compile(r'''//|/\*|r?"""|r?\'\'\'|r?"|r?\''''),
 }
 _RUST_COMMENT_DELIMITER = re.compile(r"/\*|\*/")
+_STARTERS["swift"] = re.compile(r'//|/\*|#{0,16}(?:"""|")')
 _PHP_OPEN_RE = re.compile(r"<\?(?:php|=)?")
 
 
@@ -271,7 +274,7 @@ def _views(text: str, language: str) -> tuple[str, str]:
             pos = end
             continue
         if token == "/*":
-            if language in ("rust", "dart"):
+            if language in ("rust", "dart", "swift"):
                 depth = 1
                 curr = start + 2
                 while curr < n and depth > 0:
@@ -313,6 +316,20 @@ def _views(text: str, language: str) -> tuple[str, str]:
         if language == "rust" and token.endswith("'"):
             _blank(masked, start + (2 if token.startswith("b") else 1), match.end() - 1)
             pos = match.end()
+            continue
+        if language == "swift":
+            hashes = len(token) - len(token.lstrip("#"))
+            swift_delimiter = token[hashes:]
+            closer = swift_delimiter + "#" * hashes
+            cursor = match.end()
+            while cursor < n and not text.startswith(closer, cursor):
+                if text[cursor] == "\n" and swift_delimiter == '"':
+                    break
+                swift_escape = "\\" + "#" * hashes
+                cursor += len(swift_escape) + 1 if text.startswith(swift_escape, cursor) else 1
+            end = min(n, cursor + len(closer)) if text.startswith(closer, cursor) else min(n, cursor)
+            _blank(masked, start, end)
+            pos = max(end, match.end())
             continue
         if language == "dart":
             end, inner_end = _dart_string_end(text, match.end(), token)
@@ -2005,6 +2022,101 @@ def _detect_auth(pf: PgFile) -> None:
         sym.auth = marker
 
 
+_SWIFT_IMPORT = re.compile(r"(?m)^\s*(?:@\w+\s+)*import\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?(\w+)")
+_SWIFT_TYPE = re.compile(r"\b(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
+_SWIFT_CALLABLE = re.compile(r"\b(?:func\s+([A-Za-z_]\w*)\s*(?:<[^\n{}]{1,256}>)?|(?<!\.)init[?!]?)\s*\(")
+_SWIFT_BODY = re.compile(r"\bvar\s+body\s*:\s*(?:some\s+)?(?:SwiftUI\.)?(?:View|Scene)\s*\{")
+_SWIFT_MEMBER = re.compile(
+    r"\b(?:let|var)\s+(\w+)\s*:\s*(?:(?:any|some)\s+)?(?:\[)?([A-Z][\w.]*)"
+)
+_SWIFT_CALL = re.compile(r"\b(?:(\w+)\s*\??\.\s*)?([A-Za-z_]\w*)\s*\(")
+
+
+def _swift_annotations(pf: PgFile, pos: int) -> list[str]:
+    line = pf.line_of(pos)
+    start = pf.line_start(max(1, line - 4))
+    prefix = pf.masked[max(start, pos - 512):pos]
+    tail = re.split(r"[{};]", prefix)[-1]
+    return re.findall(r"@(\w+)", tail)
+
+
+def _parse_swift(pf: PgFile) -> None:
+    """Index bounded Swift declarations without invoking the compiler."""
+    pf.imports = [(match[1], pf.line_of(match.start(1))) for match in _SWIFT_IMPORT.finditer(pf.masked)]
+    _build_brace_tree(pf)
+    for match in _SWIFT_TYPE.finditer(pf.masked):
+        kind, name = match.groups()
+        if name == "func":
+            continue
+        header = pf.masked[match.end():match.end() + 1024]
+        offset = header.find("{")
+        if offset < 0 or re.search(r"[;}=]|\b(?:func|struct|class|let|var)\b", header[:offset]):
+            continue
+        opening = match.end() + offset
+        end = pf._brace_close.get(opening)
+        if end is None:
+            continue
+        owner = _container_for(pf, match.start())
+        bases = re.findall(r"(?:^|,)\s*([A-Za-z_][\w.]*)", header[:offset].split(":", 1)[-1]) if ":" in header[:offset] else []
+        base_names = {_simple(base) for base in bases}
+        annotations = _swift_annotations(pf, match.start())
+        stereotype, framework = "", ""
+        if "Model" in annotations:
+            stereotype, framework = "swiftdata_model", "SwiftData"
+        elif "App" in base_names and "main" in annotations:
+            stereotype, framework = "ios_entrypoint", "SwiftUI"
+        elif "UIApplicationDelegate" in base_names and "main" in annotations:
+            stereotype, framework = "ios_entrypoint", "UIKit"
+        elif base_names & {"UIViewController", "UITableViewController", "UICollectionViewController"}:
+            stereotype, framework = "view_controller", "UIKit"
+        elif "NSManagedObject" in base_names:
+            stereotype, framework = "coredata_model", "CoreData"
+        elif "View" in base_names:
+            stereotype, framework = "view", "SwiftUI"
+        elif name.endswith("ViewModel") or base_names & {"ObservableObject"} or "Observable" in annotations:
+            stereotype = "view_model"
+        elif name.endswith(("Service", "Repository")):
+            stereotype = "service"
+        qualified = f"{owner.qualname}.{name}" if owner else name
+        _add_symbol(pf, PgSymbol(
+            "class", name.rsplit(".", 1)[-1], qualified, pf.line_of(match.start()), pf.line_of(end),
+            opening, end, owner.qualname if owner else "", kind, bases=bases,
+            decorators=annotations, stereotype=stereotype, framework=framework,
+        ))
+    for match in _SWIFT_MEMBER.finditer(pf.masked):
+        owner = pf._class_by_brace.get(_enclosing_brace(pf, match.start()))
+        if owner and match[2] != owner.name:
+            owner.entities.append(f"{match[1]}:{match[2]}:{pf.line_of(match.start())}")
+    for match in _SWIFT_CALLABLE.finditer(pf.masked):
+        close = _match_paren(pf, match.end() - 1)
+        if close < 0:
+            continue
+        header = pf.masked[close + 1:close + 513]
+        body = re.match(r"\s*(?:(?:async|rethrows|throws)\s*)*(?:->\s*[^{};=\n]+)?\s*\{", header)
+        opening = close + body.end() if body else -1
+        end = pf._brace_close.get(opening, -1)
+        owner = _container_for(pf, match.start())
+        name = match[1] or "init"
+        params = pf.masked[match.end():close].split(",") if close - match.end() < 2048 else []
+        _add_symbol(pf, PgSymbol(
+            "method" if owner else "function", name, f"{owner.qualname}.{name}" if owner else name,
+            pf.line_of(match.start()), pf.line_of(end if end >= 0 else close),
+            opening, end, owner.qualname if owner else "", "func", params=params,
+            decorators=_swift_annotations(pf, match.start()),
+        ))
+    for match in _SWIFT_BODY.finditer(pf.masked):
+        owner = _container_for(pf, match.start())
+        opening = match.end() - 1
+        end = pf._brace_close.get(opening)
+        if owner and end is not None:
+            _add_symbol(pf, PgSymbol(
+                "method", "body", f"{owner.qualname}.body", pf.line_of(match.start()), pf.line_of(end),
+                opening, end, owner.qualname, "property", framework="SwiftUI",
+            ))
+    if len(pf._brace_close) != len(pf._brace_parent):
+        pf.diagnostics.append("Unclosed Swift scope; affected declarations may be missing.")
+
+
 # -------------------------------------------------------------------- indexing
 
 PARSERS = {
@@ -2015,6 +2127,7 @@ PARSERS = {
     "go": _parse_go,
     "rust": _parse_rust,
     "dart": _parse_dart,
+    "swift": _parse_swift,
 }
 
 
@@ -2196,7 +2309,7 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
     module_nodes: dict[str, str] = {}
 
     def container_node(pf: PgFile) -> str:
-        if pf.language in JS_LANGS or pf.language == "dart" or (pf.language == "php" and not pf.namespace):
+        if pf.language in JS_LANGS or pf.language in {"dart", "swift"} or (pf.language == "php" and not pf.namespace):
             key = ("module", pf.path)
             if key not in containers:
                 stem = re.sub(r"\.[^./]+$", "", pf.path)
@@ -2244,6 +2357,10 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
                 attrs["stereotype"] = sym.stereotype
             if sym.framework:
                 attrs["framework"] = sym.framework
+            if pf.language == "swift":
+                attrs["annotations"] = sym.decorators
+                if sym.stereotype == "ios_entrypoint":
+                    attrs["role"] = "mobile_entrypoint"
             node = Node(
                 id=symbol_node_id(pf, sym),
                 kind="class",
@@ -2273,6 +2390,8 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
                 attrs["auth"] = sym.auth
             if sym.has_body:
                 attrs["body_lines"] = max(1, sym.end_line - sym.line + 1)
+            if pf.language == "swift":
+                attrs["annotations"] = sym.decorators
             node = Node(
                 id=symbol_node_id(pf, sym),
                 kind=sym.kind,
@@ -2309,6 +2428,7 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
         return same_ns[0] if len(same_ns) == 1 else None
 
     implementers: dict[str, list[str]] = {}
+    swift_receivers: dict[tuple[str, str], dict[str, str]] = {}
     for key in sorted(class_nodes):
         family = key.split(":", 1)[0]
         for pf, sym, nid in class_nodes[key]:
@@ -2323,6 +2443,15 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
     for key in sorted(class_nodes):
         family = key.split(":", 1)[0]
         for pf, sym, nid in class_nodes[key]:
+            if family == "swift":
+                receivers = swift_receivers.setdefault((pf.path, sym.qualname), {})
+                for binding in sym.entities:
+                    name, type_name, line_text = binding.split(":")
+                    receivers[name] = type_name
+                    target = resolve_class(family, type_name, pf)
+                    if target and target[2] != nid:
+                        graph.add_edge(nid, target[2], "uses", confidence=0.9, resolution="type",
+                                       evidence=[Loc(pf.path, int(line_text))])
             for dep in sym.injected:
                 target = resolve_class(family, dep, pf)
                 if target is None or target[2] == nid:
@@ -2360,6 +2489,32 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
                 continue
             body = pf.masked[sym.body_start : sym.body_end + 1]
             body_code = pf.code[sym.body_start : sym.body_end + 1]
+            if family == "swift":
+                receivers = swift_receivers.get((pf.path, sym.container), {})
+                for match in re.finditer(r"\b([A-Z]\w*)\.self\b", body):
+                    model = resolve_class(family, match[1], pf)
+                    if model and model[1].stereotype in {"swiftdata_model", "coredata_model"}:
+                        graph.add_edge(src, model[2], "uses", confidence=0.85, resolution="type",
+                                       evidence=[Loc(pf.path, pf.line_of(sym.body_start + match.start()))])
+                for match in _SWIFT_CALL.finditer(body):
+                    receiver, name = match.groups()
+                    line = pf.line_of(sym.body_start + match.start())
+                    target = resolve_class(family, name, pf) if receiver is None and name[0].isupper() else None
+                    if target and target[2] != src:
+                        graph.add_edge(src, target[2], "instantiates", confidence=0.85, resolution="type",
+                                       evidence=[Loc(pf.path, line)])
+                    owner = _simple(receivers.get(receiver or "", receiver or "")) if receiver not in (None, "self") else sym.container
+                    candidates = [
+                        candidate for candidate in fn_nodes.get((f"{family}:{name}"), [])
+                        if candidate[2] != src and (
+                            bool(owner) and _simple(candidate[1].container) == _simple(owner)
+                            or not owner and candidate[0].path == pf.path and not candidate[1].container
+                        )
+                    ]
+                    if len(candidates) == 1:
+                        graph.add_edge(src, candidates[0][2], "calls", confidence=0.85, resolution="type",
+                                       evidence=[Loc(pf.path, line)])
+                continue
             seen: set[str] = set()
             for match in NEW_RE.finditer(body):
                 target = resolve_class(family, match.group(1), pf)
@@ -2404,6 +2559,13 @@ def build_polyglot_graph(graph: Graph, index: PolyglotIndex) -> None:
                 imported = _resolve_js_import(index, path, spec)
                 if imported and imported in module_nodes and imported != path:
                     graph.add_edge(module_nodes[path], module_nodes[imported], "imports", evidence=[Loc(path, line)])
+        elif pf.language == "swift":
+            for name, line in sorted(set(pf.imports)):
+                imported_module = graph.add_node(Node(
+                    stable_id("swift-import", name), "external", name, name,
+                    attrs={"language": "swift", "imported_module": True},
+                ))
+                graph.add_edge(module_nodes[path], imported_module.id, "imports", evidence=[Loc(path, line)])
         elif pf.language == "dart":
             base_dir = path.rsplit("/", 1)[0] if "/" in path else ""
             for spec, line in sorted(set(pf.imports), key=lambda item: (item[1], item[0])):
