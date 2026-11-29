@@ -106,6 +106,7 @@ def _fix_first_section(graph: Graph, limit: int = 10) -> list[str]:
     ranked = [
         finding for finding in sorted(graph.findings, key=risk_sort_key)
         if not finding.baseline and finding.metadata.get("risk")
+        and (finding.metadata.get("credential_triage") or {}).get("tier") not in {"needs_review", "informational"}
     ]
     if not ranked:
         return []
@@ -134,6 +135,8 @@ def _fix_first_section(graph: Graph, limit: int = 10) -> list[str]:
         owner = graph.nodes.get(context.get("owner_id") or "")
         if not labels and owner:
             labels.append(owner.qualname)
+        if credential := finding.metadata.get("credential_triage"):
+            labels.append(credential["reason"])
         row = (
             f"| **{risk['priority']}** | {risk['score']} | {_finding_text(finding, finding.title)} ({_esc(finding.cwe or finding.category)}) | "
             f"{_esc(risk['exposure'])} | {_esc(risk['evidence'])} | {ref} | {_esc(', '.join(labels) or '-')} |"
@@ -390,6 +393,20 @@ def render_markdown(
         lines.append("")
 
     lines.extend(_fix_first_section(graph))
+    credential_candidates = [
+        finding for finding in graph.sorted_findings() if not finding.baseline
+        and (finding.metadata.get("credential_triage") or {}).get("tier") == "needs_review"
+    ]
+    if credential_candidates:
+        lines.extend([
+            "## Credential assignments to review", "",
+            f"{len(credential_candidates)} candidate(s). Check whether each literal is used as a credential. "
+            "Record false positives in Studio or review the finding IDs for a governed CI baseline.", "",
+        ])
+        for finding in credential_candidates[:10]:
+            ref = _esc(finding.evidence[0].ref) if finding.evidence else "location unavailable"
+            lines.append(f"- {_finding_text(finding, finding.title)} at `{ref}`. Finding `{finding.id}`.")
+        lines.append("")
 
     policy = meta.get("policy") or {}
     if graph.findings:

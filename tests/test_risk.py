@@ -104,7 +104,10 @@ class RiskScoringTests(unittest.TestCase):
         self.assertGreater(s_high.score, s_medium.score)
         self.assertEqual(s_high.evidence, "unsafe-configuration")
         s_secret = score_finding(graph, secret, None)
-        self.assertEqual((s_secret.evidence, s_secret.priority), ("credential-in-source", "P1"))
+        self.assertEqual((s_secret.evidence, s_secret.priority), ("credential-like-assignment", "P3"))
+        secret.metadata["secret_kind"] = "provider_token"
+        strong_secret = score_finding(graph, secret, None)
+        self.assertEqual((strong_secret.evidence, strong_secret.priority), ("credential-in-source", "P1"))
 
     def test_untainted_dynamic_query_is_discounted(self) -> None:
         graph = Graph()

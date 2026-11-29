@@ -337,6 +337,8 @@ def render_sarif(graph: Graph, skip_baseline: bool = False) -> str:
             result["properties"]["rule"] = finding.rule
         if finding.provenance:
             result["properties"]["provenance"] = finding.provenance
+        if credential := finding.metadata.get("credential_triage"):
+            result["properties"]["credentialTriage"] = credential
         if context := finding.metadata.get("application_context"):
             result["properties"]["applicationContext"] = context
         if factors := (finding.metadata.get("risk") or {}).get("factors"):

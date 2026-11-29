@@ -34,6 +34,7 @@ from typing import Any
 
 from .assessment import is_public_client_identifier, refresh_assessment
 from .confidence import BLOCK_CONFIDENCE_THRESHOLD, compute_confidence
+from .credentials import credential_evidence
 from .dast_reports import DAST_SOURCES
 from .exposure import BLOCK_ELIGIBLE_EXPOSURES, classify_exposure
 from .model import Finding, Graph
@@ -342,7 +343,7 @@ def evaluate_finding(graph: Graph, finding: Finding, dependency_usage: dict[str,
             required_actions=required_actions,
         )
 
-    if finding.severity in BLOCKING_SEVERITIES:
+    if finding.severity in BLOCKING_SEVERITIES or credential_evidence(finding).get("tier") == "needs_review":
         return PolicyResult(
             enforcement="review",
             policy_reason=f"Blocking withheld: {reason}",

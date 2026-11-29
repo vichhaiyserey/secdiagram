@@ -154,6 +154,12 @@
               <input id="investigation-query" type="search" maxlength="200" placeholder="Title, severity, or status" aria-labelledby="investigation-query-label">
               <button class="btn">Search</button>
             </form>
+            <label for="investigation-scope">Show</label>
+            <select id="investigation-scope" aria-label="Finding queue scope">
+              <option value="active">Active findings</option>
+              <option value="dismissed">Dismissed and historical</option>
+              <option value="all">All findings</option>
+            </select>
             <div class="node-list investigation-list" id="investigation-list"></div>
             <div class="toolbar">
               <button class="btn" id="investigation-prev" disabled>Previous</button>

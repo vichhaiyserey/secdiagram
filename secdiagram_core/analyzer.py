@@ -13,6 +13,7 @@ from typing import Any
 from .advisories import apply_advisories, load_advisories
 from .ast_index import index_repo
 from .cache import IndexCache
+from .credentials import combine_credential_occurrences
 from .dast_reports import RuntimeObservation, correlate_runtime, load_dast_reports
 from .dependency_correlation import correlate
 from .dependency_graph import add_inventory
@@ -353,7 +354,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
     merged: dict[str, Finding] = {}
     for finding in findings:
         merged.setdefault(finding.id, finding)
-    graph.findings = list(merged.values())
+    graph.findings = combine_credential_occurrences(list(merged.values()))
     if plugin_errors:
         graph.meta["plugin_errors"] = plugin_errors
     annotate_flows(graph)

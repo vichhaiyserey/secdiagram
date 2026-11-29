@@ -18,7 +18,7 @@ from .studio_diagram import component_ids
 STATE_PATH = Path(".secdiagram/studio/investigations.json")
 MAX_STATE_BYTES = 8 * 1024 * 1024
 TRANSITIONS = {
-    "open": ("investigating",),
+    "open": ("investigating", "false_positive"),
     "investigating": ("investigating", "confirmed", "false_positive"),
     "confirmed": ("investigating", "resolved", "accepted"),
     "false_positive": ("investigating",),
@@ -114,6 +114,7 @@ def snapshot(graph: Graph, finding: Finding) -> dict[str, Any]:
         "recommendation": finding.recommendation, "evidence": refs,
         "commit": graph.meta.get("commit"), "config_hash": graph.meta.get("config_hash"),
         "risk": finding.metadata.get("risk", {}),
+        **({"credential_triage": finding.metadata["credential_triage"]} if "credential_triage" in finding.metadata else {}),
         "validation": finding.provenance.get("validation", {}),
         "routes": [row for row in inventory.get("apis", []) if row["id"] in context.get("api_ids", [])],
         "assets": [row for row in inventory.get("assets", []) if row["id"] in context.get("asset_ids", [])],
@@ -154,20 +155,33 @@ def detail(graph: Graph, cases: dict[str, Any], finding_id: str) -> dict[str, An
     }
 
 
-def queue(graph: Graph, cases: dict[str, Any], offset: int, limit: int, query: str, component: str = "") -> dict[str, Any]:
+def queue(
+    graph: Graph, cases: dict[str, Any], offset: int, limit: int, query: str,
+    component: str = "", scope: str = "active",
+) -> dict[str, Any]:
+    dismissed = {"false_positive", "accepted", "resolved"}
     rows = [
         {"id": finding.id, "title": redact_secrets(finding.title), "severity": finding.severity,
-         "status": cases.get(finding.id, {}).get("status", "open"), "current": True}
+         "status": cases.get(finding.id, {}).get("status", "open"), "current": True,
+         "tier": (finding.metadata.get("credential_triage") or {}).get("tier"),
+         "dismissed": (
+             cases.get(finding.id, {}).get("status") in dismissed
+             and cases[finding.id]["snapshot"]["fingerprint"] == snapshot(graph, finding)["fingerprint"]
+         )}
         for finding in sorted(graph.findings, key=risk_sort_key)
         if not component or component in component_ids(finding)
     ]
     active = {row["id"] for row in rows}
     rows.extend(
         {"id": key, "title": case["snapshot"]["title"], "severity": case["snapshot"]["severity"],
-         "status": case["status"], "current": False}
+         "status": case["status"], "current": False, "dismissed": True}
         for key, case in sorted(cases.items()) if not component and key not in active
     )
-    matched = [row for row in rows if query in f"{row['title']} {row['severity']} {row['status']}".lower()]
+    matched = [
+        row for row in rows
+        if (scope == "all" or row["dismissed"] == (scope == "dismissed"))
+        and query in f"{row['title']} {row['severity']} {row['status']}".lower()
+    ]
     return {"total": len(matched), "offset": offset, "items": matched[offset:offset + limit]}
 
 

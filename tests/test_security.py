@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import errno
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+from secdiagram_core.analyzer import AnalysisConfig, run_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -142,6 +145,22 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("API_KEY", titles)
         self.assertIn("PASSWORD", titles)
         self.assertTrue(any("env" in item.title.lower() for item in secrets))
+
+    def test_generic_compose_credential_is_one_review_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose.yaml").write_text(
+                "services:\n  app:\n    image: example.invalid/demo:1\n"
+                "    environment:\n      API_KEY: mock_value_12345\n",
+                encoding="utf-8",
+            )
+            result = run_analysis(AnalysisConfig(root=root, security=True))
+        candidates = [finding for finding in result.graph.findings if finding.category == "secret"]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].severity, "medium")
+        self.assertEqual(candidates[0].metadata["credential_triage"]["tier"], "needs_review")
+        self.assertEqual(candidates[0].metadata["risk"]["priority"], "P3")
+        self.assertEqual(candidates[0].metadata["detector_count"], 2)
 
     def test_iac_findings(self) -> None:
         categories = {finding.category for finding in self.findings}
