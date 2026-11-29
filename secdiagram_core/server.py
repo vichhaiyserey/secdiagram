@@ -613,7 +613,9 @@ class SecdiagramRequestHandler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, status_code: int, payload: bytes, content_type: str) -> None:
         overrides = (
-            {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+            {"Content-Security-Policy": (
+                "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"
+            )}
             if content_type == "image/svg+xml"
             else None
         )

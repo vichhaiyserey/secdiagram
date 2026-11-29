@@ -7,9 +7,38 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from secdiagram_core import studio
+from secdiagram_core.config import SecdiagramConfig
+from secdiagram_core.diagram_edit import DiagramOverrides, save_overrides
+from secdiagram_core.server import create_server
+
+
+def verify_studio_svg(project: Path) -> None:
+    (project / "sample.py").write_text("def review():\n    return 1\n", encoding="utf-8")
+    config = SecdiagramConfig()
+    config.server.host = "127.0.0.1"
+    config.server.port = 0
+    config.server.insecure_no_auth = True
+    server = create_server(project, config)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    try:
+        graph = server.platform_state.get_analysis().graph
+        function = next(node for node in graph.nodes.values() if node.kind == "function")
+        save_overrides(project, DiagramOverrides(renames={function.id: "Review <label> & evidence"}))
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        subprocess.run(
+            ["node", str(Path(__file__).with_name("verify_studio_svg.cjs")), origin],
+            check=True, timeout=90,
+        )
+    finally:
+        if thread.is_alive():
+            server.shutdown()
+            thread.join(timeout=5)
+        server.server_close()
 
 
 def main() -> None:
@@ -43,7 +72,8 @@ def main() -> None:
         )
         if "usage: secdiagram-server " not in launcher.stdout or "--scan-root" not in launcher.stdout:
             raise RuntimeError("generated launcher did not reach the server CLI")
-    print("Verified UID 10001, no bootstrap packages, offline private venv and Studio launcher")
+        verify_studio_svg(project)
+    print("Verified UID 10001, offline Studio installation, and sandboxed Chromium SVG rendering")
 
 
 if __name__ == "__main__":

@@ -1921,7 +1921,10 @@ AUTH_MW_RE = re.compile(
     r"jwtAuth|jwtMiddleware|authMiddleware|authGuard|requireUser|requireLogin|protect|basicAuth|JWTAuth|"
     r"passport\.authenticate|auth:sanctum|auth:api|sanctum|RequireAuthorization)(?:\b|\()"
 )
-ANON_DECORATOR_RE = re.compile(r"(?i)^(?:AllowAnonymous|@?Public|@?AllowAnonymous|@?SkipAuth|PermitAll)\b|PUBLIC_ACCESS|IS_AUTHENTICATED_ANONYMOUSLY")
+ANON_DECORATOR_RE = re.compile(r"(?i)^(?:AllowAnonymous|Public|SkipAuth|PermitAll)(?=\s*(?:\(|\]|$))")
+SYMFONY_ANON_RE = re.compile(
+    r"""^IsGranted\s*\(\s*(?:attribute\s*:\s*)?(?P<quote>["'])(?:PUBLIC_ACCESS|IS_AUTHENTICATED_ANONYMOUSLY)(?P=quote)\s*(?=[,)])"""
+)
 AUTH_DECORATOR_RE = re.compile(
     r"(?i)^(?:Authorize|@?UseGuards|#\[IsGranted|IsGranted|@?Roles|PreAuthorize|Secured|RolesAllowed)\b"
 )
@@ -1930,7 +1933,7 @@ NEXT_AUTH_CALL_RE = re.compile(r"\b(?:getServerSession|auth|currentUser|getToken
 
 def _decorator_auth(decorators: list[str]) -> str:
     names = [re.sub(r"^\s*(?:#\[)?@?", "", d) for d in decorators]
-    if any(ANON_DECORATOR_RE.search(d) or ANON_DECORATOR_RE.search(n) for d, n in zip(decorators, names, strict=False)):
+    if any(ANON_DECORATOR_RE.match(name) or SYMFONY_ANON_RE.match(name) for name in names):
         return "anonymous"
     if any(AUTH_DECORATOR_RE.search(n) or AUTH_DECORATOR_RE.search(d) for d, n in zip(decorators, names, strict=False)):
         return "required"

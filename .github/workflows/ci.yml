@@ -8,8 +8,7 @@ on:
   merge_group:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +22,8 @@ env:
 jobs:
   unit-tests:
     name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -62,6 +63,8 @@ jobs:
 
   sonar-coverage:
     name: SonarQube Cloud coverage (opt-in)
+    permissions:
+      contents: read
     needs: unit-tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -92,6 +95,8 @@ jobs:
 
   quality:
     name: Lint & type check
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
