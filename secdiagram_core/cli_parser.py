@@ -269,6 +269,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="validate imported CVEs against a local CISA KEV/NVD/OSV JSON file or directory (repeatable)",
     )
     parser.add_argument(
+        "--run-trivy",
+        action="store_true",
+        help="opt-in: run 'trivy fs --scanners vuln' into <out>/scans/ and import Trivy JSON + CycloneDX SBOM",
+    )
+    parser.add_argument(
+        "--fetch-kev",
+        action="store_true",
+        help="opt-in: download CISA KEV JSON into <out>/scans/kev.json and pass it as an advisory DB (disallowed with --offline)",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="confirm opt-in external scanner/feed actions (--run-trivy, --fetch-kev) non-interactively",
+    )
+    parser.add_argument(
         "--link-base",
         default=None,
         help="base URL for Mermaid node clicks, e.g. https://github.com/org/repo/blob/main",
