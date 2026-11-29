@@ -2,6 +2,9 @@
 
 `secdiagram` provides a deterministic command-line interface for architecture discovery, security analysis, and diagram rendering.
 
+See [runtime prerequisites and evidence coverage](RUNTIME_PREREQUISITES.md) for
+filesystem access, offline operation, and external evidence collection.
+
 Rust `.rs` files and Cargo projects use the same scan, output, filtering and
 offline options as other languages. See [Rust support](RUST_SUPPORT.md) for
 Axum/Actix route patterns, security rules and lexical coverage limits.
