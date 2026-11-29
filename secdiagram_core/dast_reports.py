@@ -28,7 +28,9 @@ Supported inputs:
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,9 +39,15 @@ from urllib.parse import unquote, urlsplit
 from .model import Finding, Graph, Loc, stable_id
 from .redaction import redact_secrets
 
+PACKAGED_ENV = "SECDIAGRAM_PACKAGED"
+ENABLE_DAST_ENV = "SECDIAGRAM_ENABLE_DAST"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 MAX_ISSUES = 5000
 MAX_OBSERVATION_TEXT = 240
+MAX_PATH_LEN = 2048
+MAX_JSON_DEPTH = 200
 MAX_RUNTIME_ENDPOINTS = 100
 MAX_RUNTIME_PARAMS = 20
 
@@ -48,6 +56,7 @@ DAST_SOURCES = frozenset({"zap", "nuclei"})
 CWE_RE = re.compile(r"\bCWE[-_ ]?(\d{1,4})\b", re.IGNORECASE)
 BARE_CWE_RE = re.compile(r"^\s*(\d{1,4})\s*$")
 TAG_RE = re.compile(r"<[^>]+>")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 PLACEHOLDER_RE = re.compile(
     r"^(?:\{[^/]+\}|<[^>]+>|:[A-Za-z_]\w*|\[[^\]]+\]|\*|\*\*)$"
 )
@@ -173,16 +182,38 @@ def _read_text(path: Path) -> str:
         raise DASTReportError(f"could not read DAST report {path}: {exc}") from exc
 
 
+def _check_json_depth(value: Any) -> None:
+    """Reject pathologically nested reports without trusting the parser's limit."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise DASTReportError(
+                f"DAST report exceeds the maximum JSON nesting depth of {MAX_JSON_DEPTH}"
+            )
+        if isinstance(node, dict):
+            stack.extend((item, depth + 1) for item in node.values())
+        elif isinstance(node, list):
+            stack.extend((item, depth + 1) for item in node)
+
+
 def _read_json(path: Path) -> Any:
     text = _read_text(path)
     try:
-        return json.loads(text)
+        data = json.loads(text)
+    except RecursionError as exc:
+        raise DASTReportError(
+            f"JSON DAST report is nested too deeply: {path.name}"
+        ) from exc
     except json.JSONDecodeError as exc:
         raise DASTReportError(f"could not parse JSON DAST report {path}: {exc}") from exc
+    _check_json_depth(data)
+    return data
 
 
 def _clean(value: Any, limit: int = MAX_OBSERVATION_TEXT) -> str:
-    text = " ".join(str(value or "").split())
+    text = CONTROL_RE.sub(" ", str(value or ""))
+    text = " ".join(text.split())
     text = redact_secrets(text)
     if len(text) <= limit:
         return text
@@ -265,6 +296,9 @@ def _url_path(raw: Any) -> str:
 
 def _normalize_url_path(raw: Any) -> str:
     path = _url_path(raw).split("?", 1)[0].split("#", 1)[0]
+    path = CONTROL_RE.sub("", path)
+    if len(path) > MAX_PATH_LEN:
+        path = path[:MAX_PATH_LEN]
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
     return path or "/"
@@ -398,7 +432,7 @@ def _zap_findings(
             confidence = _zap_confidence(alert, severity)
             cwe = _cwe_number(alert.get("cweid"), alert.get("cwe"))
             tags = _zap_tags(alert)
-            category = _category(cwe, tags, f"{name} {alert.get('desc') or ''}")
+            category = _category(cwe, tags, f"{name} {_plain(alert.get('desc'), 500)}")
             plugin = _clean(alert.get("pluginid") or alert.get("alertRef"), 40)
             solution = _plain(alert.get("solution"), 300)
             reference = _clean(alert.get("reference"), 200)
@@ -410,7 +444,7 @@ def _zap_findings(
                 url = str(instance.get("uri") or instance.get("url") or site.get("@name") or "")
                 if not url:
                     continue
-                method = str(instance.get("method") or "").upper()
+                method = _clean(instance.get("method"), 16).upper()
                 path = _normalize_url_path(url)
                 param = _clean(instance.get("param"), 80)
                 evidence = _clean(instance.get("evidence") or instance.get("attack"), 200)
@@ -478,6 +512,8 @@ def _nuclei_records(text: str) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(stripped)
+    except RecursionError as exc:
+        raise DASTReportError("Nuclei report is nested too deeply") from exc
     except json.JSONDecodeError:
         records: list[dict[str, Any]] = []
         for number, line in enumerate(stripped.splitlines(), 1):
@@ -486,13 +522,19 @@ def _nuclei_records(text: str) -> list[dict[str, Any]]:
                 continue
             try:
                 parsed = json.loads(entry)
+            except RecursionError as exc:
+                raise DASTReportError(
+                    f"Nuclei JSONL line {number} is nested too deeply"
+                ) from exc
             except json.JSONDecodeError as exc:
                 raise DASTReportError(
                     f"invalid Nuclei JSONL on line {number}: {exc}"
                 ) from exc
+            _check_json_depth(parsed)
             if isinstance(parsed, dict):
                 records.append(parsed)
         return records
+    _check_json_depth(data)
     if isinstance(data, list):
         return [item for item in data if isinstance(item, dict)]
     if isinstance(data, dict):
@@ -571,7 +613,7 @@ def _nuclei_findings(
             for part in (
                 name,
                 template,
-                info.get("description"),
+                _plain(info.get("description"), 500),
                 record.get("matcher-name"),
             )
             if part
@@ -585,7 +627,7 @@ def _nuclei_findings(
             or ""
         )
         method = _nuclei_method(record)
-        protocol = str(record.get("type") or "").lower()
+        protocol = _clean(record.get("type"), 20).lower()
         is_http = protocol in {"http", "https"} or url.startswith(("http://", "https://"))
         path = _normalize_url_path(url)
         param = _clean(
@@ -661,6 +703,20 @@ def _nuclei_findings(
     return list(findings.values()), observations
 
 
+def dast_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Return whether DAST report ingestion is enabled in this build.
+
+    Packaged desktop/VS Code builds disable DAST ingestion by default because
+    report parsers consume untrusted third-party scanner output. Users can opt
+    in explicitly with ``SECDIAGRAM_ENABLE_DAST=1``. Source installs and the
+    CLI keep DAST enabled unless packaged.
+    """
+    env = os.environ if environ is None else environ
+    if env.get(PACKAGED_ENV, "").strip().lower() in _TRUTHY:
+        return env.get(ENABLE_DAST_ENV, "").strip().lower() in _TRUTHY
+    return True
+
+
 def load_dast_reports(
     root: Path,
     rel_files: list[str],
@@ -669,6 +725,11 @@ def load_dast_reports(
 ) -> tuple[list[Finding], list[RuntimeObservation], list[dict[str, Any]]]:
     """Load configured DAST reports and return findings, observations, provenance."""
     del root, rel_files  # Signature mirrors external_reports for a uniform pipeline.
+    if (zap_report is not None or nuclei_report is not None) and not dast_enabled():
+        raise DASTReportError(
+            "DAST report ingestion is disabled in packaged builds; "
+            f"set {ENABLE_DAST_ENV}=1 to opt in"
+        )
     findings: list[Finding] = []
     observations: list[RuntimeObservation] = []
     summaries: list[dict[str, Any]] = []

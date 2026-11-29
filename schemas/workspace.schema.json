@@ -1,0 +1,41 @@
+{
+  "$id": "https://secdiagram.com/schemas/workspace.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "config_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inter_repo_edges": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "repos": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "root": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "inter_repo_edges",
+    "name",
+    "repos",
+    "root"
+  ],
+  "title": "secdiagram workspace.json",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

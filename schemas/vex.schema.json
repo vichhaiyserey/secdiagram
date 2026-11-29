@@ -1,0 +1,43 @@
+{
+  "$id": "https://secdiagram.com/schemas/vex.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "bomFormat": {
+      "const": "CycloneDX"
+    },
+    "metadata": {
+      "type": "object"
+    },
+    "serialNumber": {
+      "type": "string"
+    },
+    "specVersion": {
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "vulnerabilities": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "bomFormat",
+    "metadata",
+    "specVersion",
+    "version",
+    "vulnerabilities"
+  ],
+  "title": "secdiagram vex.json (CycloneDX 1.6 VEX)",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

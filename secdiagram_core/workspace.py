@@ -988,6 +988,18 @@ def discover_workspace(
             }
         )
 
+    # Never analyze a repository outside the declared workspace root. This
+    # blocks ``..`` traversal and symlinked directories escaping the workspace.
+    contained_dirs: list[Path] = []
+    for candidate in dirs:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(root_path):
+            contained_dirs.append(candidate)
+    dirs = contained_dirs
+
     # Filter to directories that look like repos (have source files or manifests)
     repo_dirs: list[Path] = []
     _source_indicators = {
