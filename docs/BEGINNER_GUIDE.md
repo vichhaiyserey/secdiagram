@@ -49,6 +49,39 @@ Use **Download Markdown** or **Download JSON** to share an assessment handoff. C
 - **Dependency evidence** comes from a separately generated Trivy JSON report. Add `--trivy-report trivy.json` to the scan command. Add `--advisory-db kev.json` to corroborate matching findings against a local CISA KEV snapshot.
 - **AI review** uses an explicitly configured model. For a fully offline CLI scan, keep `--offline` and omit AI options.
 
+### Recommended: Higher-confidence security scans with Trivy and CISA KEV
+
+`secdiagram` runs purely static analysis out of the box and never executes external scanners. For higher confidence on third-party dependencies and actively exploited CVEs, we **recommend** (optionally) pairing `secdiagram` with **Trivy** and the **CISA Known Exploited Vulnerabilities (KEV)** catalog.
+
+**Prerequisites (for generating the external inputs):**
+- An active **internet connection** (or an internal mirror) to download and update the `trivy` binary, Trivy's vulnerability database, and the CISA KEV JSON feed.
+- Permission in your environment to install `trivy` (e.g., via `winget`, `brew`, `apt`, or container) and run it against your project directory.
+
+**Recommended workflow:**
+
+1. Generate the Trivy vulnerability report and CycloneDX SBOM:
+
+```bash
+trivy fs --scanners vuln --format json --output trivy.json "PATH_TO_PROJECT"
+trivy fs --scanners vuln --format cyclonedx --output sbom.cdx.json "PATH_TO_PROJECT"
+```
+
+2. Download the CISA KEV catalog (refresh periodically):
+
+```bash
+curl -sSL https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o kev.json
+```
+
+3. Run `secdiagram` offline with those reports imported:
+
+```bash
+python secdiagram.py --dir "PATH_TO_PROJECT" --out "scan-reports" --offline \
+  --format json,md,mermaid,sarif,html,vex --security-report both \
+  --trivy-report trivy.json --sbom sbom.cdx.json --advisory-db kev.json
+```
+
+This correlates Trivy CVEs and SBOM components with your parsed code, flags any KEV-exploited vulnerabilities, and outputs `report.html` and `security-report.html` alongside `ARCHITECTURE.md` and `security.sarif`.
+
 ## 6. Fix common setup problems
 
 - **The path is missing.** Check the working directory and quote paths containing spaces.
