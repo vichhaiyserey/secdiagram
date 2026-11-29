@@ -41,6 +41,9 @@
 
 ## 🚀 Quick Start
 
+New to secdiagram? Start with the [beginner guide](docs/BEGINNER_GUIDE.md) or
+download the [printable PDF](docs/BEGINNER_GUIDE.pdf).
+
 ### 1. Instant Run (Python 3.10+)
 
 Because `secdiagram` requires **only the Python standard library**, run it directly without installing third-party dependencies:
