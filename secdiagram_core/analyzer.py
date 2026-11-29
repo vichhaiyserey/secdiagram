@@ -94,6 +94,7 @@ class AnalysisConfig:
     max_file_bytes: int = 2 * 1024 * 1024
     max_total_bytes: int = 64 * 1024 * 1024
     progress: Callable[[str], None] | None = None
+    guard: Any = None  # limits.ResourceGuard | None (typed loosely to avoid an import cycle)
 
 
 @dataclass(slots=True)
@@ -250,6 +251,8 @@ def _disambiguate_plugin_findings(
 
 def run_analysis(config: AnalysisConfig) -> AnalysisResult:
     def stage(name: str) -> None:
+        if config.guard is not None:
+            config.guard.check()
         if config.progress is not None:
             config.progress(name)
 
@@ -494,6 +497,9 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         cache_stats["java"] = java_cache.summary()
 
     dependency_usage = build_dependency_reachability(graph, indexes, java_index)
+
+    if config.guard is not None:
+        config.guard.check()
 
     return AnalysisResult(
         repo=repo,

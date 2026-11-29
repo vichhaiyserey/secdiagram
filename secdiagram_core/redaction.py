@@ -55,6 +55,10 @@ _URL_CREDENTIAL_RE = re.compile(
 _AUTH_HEADER_RE = re.compile(
     r"(?i)(\bauthorization\b\s*[:=]\s*['\"]?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,})"
 )
+# Cookie and Set-Cookie headers carry session material. The whole header value
+# is replaced (not just one pair) because any cookie value can be a bearer-like
+# secret. Matching is bounded to a single line so redaction stays linear.
+_COOKIE_HEADER_RE = re.compile(r"(?i)(\b(?:set-)?cookie\b\s*[:=]\s*)([^\r\n]+)")
 # The key may only start at the beginning of an identifier run (negative
 # lookbehind instead of ``\b``, which also matches at every ``.``/``-``), and
 # its prefix/suffix are length-bounded. Both constraints keep matching linear
@@ -156,6 +160,7 @@ def redact_secrets(text: str) -> str:
     cleaned = _redact_private_keys(text)
     cleaned = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1) + REDACTED + m.group(3), cleaned)
     cleaned = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + REDACTED, cleaned)
+    cleaned = _COOKIE_HEADER_RE.sub(lambda m: m.group(1) + REDACTED, cleaned)
     cleaned = _ASSIGNMENT_QUOTED_RE.sub(
         lambda m: m.group(1) + REDACTED + m.group("q") if _is_sensitive_key(m.group("key")) else m.group(0),
         cleaned,

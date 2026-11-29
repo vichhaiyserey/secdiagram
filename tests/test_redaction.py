@@ -114,6 +114,33 @@ class RedactionTests(unittest.TestCase):
                     redact_secrets(f"{header} mock_header_value_12345"), f"{header} {REDACTED}"
                 )
 
+    def test_cookie_headers_are_fully_redacted(self) -> None:
+        for header, expected in (
+            (
+                "Cookie: sessionid=dummy-session-123; csrftoken=dummy-csrf-456",
+                f"Cookie: {REDACTED}",
+            ),
+            (
+                "Set-Cookie: session=dummy-session-123; HttpOnly; Secure",
+                f"Set-Cookie: {REDACTED}",
+            ),
+            ("cookie = SESSION=dummy-session-123", f"cookie = {REDACTED}"),
+        ):
+            with self.subTest(header=header):
+                self.assertEqual(redact_secrets(header), expected)
+
+    def test_source_snippets_are_redacted_but_code_shape_is_preserved(self) -> None:
+        snippet = "    token = os.environ['ghp_" + "mocktoken" + "a" * 27 + "']"
+        redacted = redact_snippet_line(snippet)
+        self.assertTrue(redacted.startswith("    token = "))
+        self.assertIn(REDACTED, redacted)
+        self.assertNotIn("ghp_", redacted)
+        assignment = 'def login():\n    password = "dummy-password-123"\n    return password'
+        cleaned = redact_secrets(assignment)
+        self.assertIn("def login():", cleaned)
+        self.assertIn("return password", cleaned)
+        self.assertNotIn("dummy-password-123", cleaned)
+
     def test_sensitive_assignments_preserve_keys_quotes_and_delimiters(self) -> None:
         cases = [
             ('SECRET_KEY = "dummy phrase with spaces!"', f'SECRET_KEY = "{REDACTED}"'),

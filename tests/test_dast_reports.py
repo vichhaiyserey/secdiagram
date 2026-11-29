@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -15,8 +16,10 @@ if str(ROOT) not in sys.path:
 from secdiagram_core.analyzer import AnalysisConfig, run_analysis
 from secdiagram_core.cli import main
 from secdiagram_core.dast_reports import (
+    MAX_PATH_LEN,
     DASTReportError,
     correlate_runtime,
+    dast_enabled,
     load_dast_reports,
 )
 from secdiagram_core.policy import apply_policy
@@ -298,6 +301,57 @@ class DastReportTests(unittest.TestCase):
         self.assertEqual(summary["requests"], 0)
         self.assertEqual(summary["endpoints_observed"], 0)
         self.assertEqual(summary["confirmed_findings"], 0)
+
+    def test_untrusted_text_and_paths_are_bounded(self) -> None:
+        tmp, root = _workspace()
+        self.addCleanup(tmp.cleanup)
+        hostile = json.loads(json.dumps(ZAP))
+        instance = hostile["site"][0]["alerts"][0]["instances"][0]
+        instance["method"] = "G" * 5000
+        instance["param"] = "p\x00a\x1bram"
+        instance["evidence"] = "bad\x00evidence\x1b[31m"
+        instance["uri"] = "http://localhost:8080/users/42/" + "a" * (MAX_PATH_LEN * 2)
+        zap = _write(root / "zap.json", hostile)
+        findings, observations, _ = load_dast_reports(root, ["app.py"], zap_report=zap)
+        self.assertEqual(len(findings), 2)
+        observation = observations[0]
+        self.assertLessEqual(len(observation.path), MAX_PATH_LEN)
+        self.assertNotIn("\x00", observation.path)
+        self.assertLessEqual(len(observation.method), 16)
+        self.assertNotIn("\x00", observation.param)
+        self.assertNotIn("\x1b", observation.evidence)
+        self.assertTrue(all("\x00" not in finding.message for finding in findings))
+
+    def test_deeply_nested_json_is_rejected_cleanly(self) -> None:
+        tmp, root = _workspace()
+        self.addCleanup(tmp.cleanup)
+        bomb = root / "bomb.json"
+        bomb.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+        with self.assertRaises(DASTReportError):
+            load_dast_reports(root, ["app.py"], zap_report=bomb)
+        with self.assertRaises(DASTReportError):
+            load_dast_reports(root, ["app.py"], nuclei_report=bomb)
+
+    def test_packaged_builds_disable_dast_unless_opted_in(self) -> None:
+        tmp, root = _workspace()
+        self.addCleanup(tmp.cleanup)
+        zap = _write(root / "zap.json", ZAP)
+        with mock.patch.dict(
+            "os.environ", {"SECDIAGRAM_PACKAGED": "1"}, clear=False
+        ):
+            self.assertFalse(dast_enabled())
+            with self.assertRaises(DASTReportError):
+                load_dast_reports(root, ["app.py"], zap_report=zap)
+        with mock.patch.dict(
+            "os.environ",
+            {"SECDIAGRAM_PACKAGED": "1", "SECDIAGRAM_ENABLE_DAST": "1"},
+            clear=False,
+        ):
+            self.assertTrue(dast_enabled())
+            findings, _, _ = load_dast_reports(root, ["app.py"], zap_report=zap)
+            self.assertTrue(findings)
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(dast_enabled())
 
 
 if __name__ == "__main__":

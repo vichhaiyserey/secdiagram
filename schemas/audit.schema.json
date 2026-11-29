@@ -1,0 +1,234 @@
+{
+  "$id": "https://secdiagram.com/schemas/audit.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "dependency_findings": {
+      "items": {
+        "properties": {
+          "assessment": {
+            "type": "object"
+          },
+          "baseline": {
+            "type": "boolean"
+          },
+          "category": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "confidence_score": {
+            "type": "number"
+          },
+          "cwe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dependency": {
+            "type": "object"
+          },
+          "enforcement": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "evidence_quality": {
+            "type": "string"
+          },
+          "exploitability": {
+            "type": "string"
+          },
+          "exploitability_score": {
+            "type": "number"
+          },
+          "exposure": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "mitigation_status": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "policy_reason": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "object"
+          },
+          "reachability": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "object"
+          },
+          "required_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "risk_score": {
+            "type": "number"
+          },
+          "rule": {
+            "type": "object"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trace": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "severity",
+          "title",
+          "message",
+          "confidence",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dependency_reports": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dependency_violations": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "evidence": {
+      "type": "object"
+    },
+    "evidence_required": {
+      "type": "boolean"
+    },
+    "pass": {
+      "type": "boolean"
+    },
+    "policy": {
+      "type": "object"
+    },
+    "policy_source": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "techniques": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "violations": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "pass",
+    "policy",
+    "policy_source",
+    "repository",
+    "techniques",
+    "violations"
+  ],
+  "title": "secdiagram audit.json",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

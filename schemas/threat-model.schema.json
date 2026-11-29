@@ -1,0 +1,76 @@
+{
+  "$id": "https://secdiagram.com/schemas/threat-model.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "analysis": {
+      "type": "object"
+    },
+    "application": {
+      "type": "object"
+    },
+    "coverage": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "object"
+    },
+    "schema_version": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "threats": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "tool": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "unrepresented_findings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "analysis",
+    "coverage",
+    "kind",
+    "limitations",
+    "repository",
+    "schema_version",
+    "threats",
+    "tool"
+  ],
+  "title": "secdiagram threat-model.json",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}
