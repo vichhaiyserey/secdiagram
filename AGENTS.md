@@ -180,6 +180,7 @@ When implementing fixes or enhancements, modify only the relevant modules:
 | [`secdiagram_core/studio_ui.py`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/studio_ui.py) | Embedded offline Studio HTML/CSS/JS asset delivery | `render_studio_html()`, `read_asset()`, `StudioAssetError` |
 | [`secdiagram_core/studio_ui/`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/studio_ui) | Self-contained Studio SPA assets (HTML, CSS, JavaScript) | `index.html`, `app.css`, `app.js` |
 | [`secdiagram_core/server.py`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/server.py) | Hardened stdlib HTTP server, REST/Studio routes, auth, rate limits, audit logging | `create_server()`, `serve()`, `BasicAuthenticator`, `RateLimiter` |
+| [`secdiagram_core/artifacts.py`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/artifacts.py) | CLI artifact emission seam: catalogue, render, preflight, write, output-size checks | `emit_artifacts()`, `ArtifactRequest`, `ArtifactOptions`, `RenderedDocument`, `ArtifactEmissionError` |
 | [`secdiagram_core/cli.py`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/cli.py) | CLI argument parser, pipeline orchestration, exit codes | `main()`, `build_parser()` |
 | [`secdiagram_core/model.py`](file:///C:/Users/Lenovo/projects/secdiagram/secdiagram_core/model.py) | Data models: `Graph`, `Node`, `Edge`, `Finding`, `Loc`, `stable_id` | `stable_id()`, `SEVERITY_RANK` |
 
