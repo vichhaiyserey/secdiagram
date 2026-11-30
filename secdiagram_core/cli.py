@@ -11,12 +11,19 @@ from pathlib import Path
 from typing import Any
 
 from .analyzer import AnalysisConfig, run_analysis
+from .artifacts import (
+    ArtifactEmissionError,
+    ArtifactOptions,
+    ArtifactRequest,
+    detail_diagram,
+    emit_artifacts,
+    highlevel_diagram,
+)
 from .baseline import apply_baseline, ignore_baseline, load_suppressions, write_baseline
 from .cli_commands import audit_main, server_main, studio_main, threat_diff_main
 from .cli_parser import (
     FORMATS,
     _normalize_cli_path,
-    _preflight_outputs,
     _security_reproduce_command,
     build_parser,
 )
@@ -24,24 +31,18 @@ from .cli_workspace import (
     _parse_role_args,
     _run_workspace_mode,
     _validate_diagrams,
-    _write_threat_outputs,
 )
 from .discover import discover
 from .health import health_summary
-from .high_level import build_high_level_architecture, render_mermaid_highlevel
+from .high_level import build_high_level_architecture
 from .limits import ResourceGuard, ResourceLimitError, check_output_size
 from .llm import NarrativeError, generate_narrative
 from .model import SEVERITY_RANK
-from .path_safety import UnsafePathError
 from .policy import apply_policy
 from .protocols import get_registered_exporters
 from .redaction import redact_secrets
 from .render_html import render_html
 from .render_image import ImageRenderError, render_image
-from .render_json import write_json
-from .render_markdown import render_markdown
-from .render_mermaid import render_mermaid
-from .render_sarif import render_sarif
 from .render_security import render_security_html, render_security_markdown
 from .render_vex import render_vex
 from .risk import score_findings
@@ -166,7 +167,7 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
         args.diagram_detail = "high-level"
     if args.workspace:
         if args.dry_run or args.output == "json" or args.verbose or any(
-            item.split("=", 1)[0] in {"--max-files", "--max-file-bytes", "--max-total-bytes", "--scan-timeout", "--max-memory-mb", "--max-output-bytes", "--config"} for item in argv
+            item.split("=", 1)[0] in {"--max-files", "--max-file-bytes", "--max-total-bytes", "--scan-timeout", "--max-memory-mb", "--config"} for item in argv
         ):
             return fail("these scan controls currently require --dir; scan each workspace project separately")
         return _run_workspace_mode(args, out, cache_dir)
@@ -314,9 +315,6 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
             return 1
     try:
         out.mkdir(parents=True, exist_ok=True)
-        _preflight_outputs(out, root, result.repo.rel_files)
-    except UnsafePathError as exc:
-        return fail(str(exc))
     except OSError as exc:
         return fail(f"cannot create output directory: {exc}; use --out with a writable directory")
     written: list[Path] = []
@@ -405,10 +403,26 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
     progress("rendering")
     hla = build_high_level_architecture(root, graph)
 
-    highlevel_mermaid = render_mermaid_highlevel(
-        hla,
-        direction=args.diagram_direction if args.diagram_direction == "LR" else "TB",
+    options = ArtifactOptions(
+        formats=frozenset(args.format),
+        detail=args.diagram_detail,
+        direction=args.diagram_direction,
         theme=args.diagram_theme,
+        link_base=args.link_base,
+        max_diagram_nodes=args.max_diagram_nodes,
+        security=args.security,
+        max_output_bytes=args.max_output_bytes,
+    )
+    highlevel_mermaid = highlevel_diagram(hla, options)
+    request = ArtifactRequest(
+        out=out,
+        root=root,
+        rel_files=result.repo.rel_files,
+        graph=graph,
+        hla=hla,
+        meta=meta,
+        options=options,
+        threats=tuple(threats),
     )
 
     mermaid_text: str | None = None
@@ -416,46 +430,7 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
 
     progress("report generation")
     try:
-        written.extend(_write_threat_outputs(graph, threats, args, out))
-        if "json" in args.format:
-            path = out / "graph.json"
-            write_json(graph, path)
-            written.append(path)
-        if "md" in args.format:
-            path = out / "ARCHITECTURE.md"
-            path.write_text(
-                render_markdown(graph, meta, high_level_mermaid=highlevel_mermaid),
-                encoding="utf-8",
-                newline="\n",
-            )
-            written.append(path)
-        if "mermaid" in args.format:
-            if args.diagram_detail in {"high-level", "overview"}:
-                mermaid_text = highlevel_mermaid
-            else:
-                mermaid_text = render_mermaid(
-                    graph,
-                    link_base=args.link_base,
-                    detail=args.diagram_detail,
-                    direction=args.diagram_direction,
-                    theme=args.diagram_theme,
-                    max_diagram_nodes=args.max_diagram_nodes,
-                )
-            path = out / "diagram.mmd"
-            path.write_text(mermaid_text, encoding="utf-8", newline="\n")
-            written.append(path)
-
-            hl_path = out / "diagram-highlevel.mmd"
-            hl_path.write_text(highlevel_mermaid, encoding="utf-8", newline="\n")
-            written.append(hl_path)
-
-            taint_path = out / "diagram-taint.mmd"
-            taint_path.write_text(render_taint_mermaid(graph), encoding="utf-8", newline="\n")
-            written.append(taint_path)
-        if "sarif" in args.format:
-            path = out / "security.sarif"
-            path.write_text(render_sarif(graph), encoding="utf-8", newline="\n")
-            written.append(path)
+        written.extend(emit_artifacts(request))
         if "vex" in args.format:
             path = out / "vex.json"
             path.write_text(render_vex(result), encoding="utf-8", newline="\n")
@@ -474,17 +449,7 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
 
         if image_formats:
             if mermaid_text is None:
-                if args.diagram_detail in {"high-level", "overview"}:
-                    mermaid_text = highlevel_mermaid
-                else:
-                    mermaid_text = render_mermaid(
-                        graph,
-                        link_base=args.link_base,
-                        detail=args.diagram_detail,
-                        direction=args.diagram_direction,
-                        theme=args.diagram_theme,
-                        max_diagram_nodes=args.max_diagram_nodes,
-                    )
+                mermaid_text = detail_diagram(graph, hla, options)
             for fmt in image_formats:
                 img_path = out / f"diagram.{fmt}"
                 render_image(
@@ -582,19 +547,9 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
                 except OSError as exc:
                     print(f"secdiagram: could not read mermaid bundle: {exc}", file=sys.stderr)
                     return 1
-            if args.diagram_detail in {"high-level", "overview"}:
-                report_detail = highlevel_mermaid
-            else:
-                if mermaid_text is None:
-                    mermaid_text = render_mermaid(
-                        graph,
-                        link_base=args.link_base,
-                        detail=args.diagram_detail,
-                        direction=args.diagram_direction,
-                        theme=args.diagram_theme,
-                        max_diagram_nodes=args.max_diagram_nodes,
-                    )
-                report_detail = mermaid_text
+            if mermaid_text is None:
+                mermaid_text = detail_diagram(graph, hla, options)
+            report_detail = mermaid_text
             path = out / "report.html"
             path.write_text(
                 render_html(
@@ -630,6 +585,8 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
                             "error": f"{type(exc).__name__}: {redact_secrets(str(exc))[:300]}",
                         }
                     )
+    except ArtifactEmissionError as exc:
+        return fail(f"could not {exc.stage} output: {exc.cause}")
     except (OSError, ImageRenderError) as exc:
         return fail(f"could not write output: {exc}; check --out permissions; for offline images install local mmdc/Chromium or use --format mermaid")
 

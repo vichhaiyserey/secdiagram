@@ -8,29 +8,10 @@ import re
 from pathlib import Path
 
 from . import __version__
-from .path_safety import assert_not_source_overwrite, ensure_safe_output
 from .policy import POLICY_MODES
 from .protocols import get_registered_exporters
 
 FORMATS = {"json", "md", "mermaid", "sarif", "png", "svg", "pdf", "image", "html", "vex"}
-
-_OUTPUT_FILENAMES = (
-    "graph.json",
-    "ARCHITECTURE.md",
-    "diagram.mmd",
-    "diagram-highlevel.mmd",
-    "diagram-taint.mmd",
-    "security.sarif",
-    "report.html",
-    "THREAT_MODEL.md",
-    "threat-model.json",
-    "vex.json",
-    "NARRATIVE.md",
-    "SECURITY_REVIEW.md",
-    "security-report.html",
-    "security.baseline.json",
-    "workspace.json",
-)
 
 
 def _parse_formats(value: str) -> list[str]:
@@ -82,14 +63,6 @@ def _security_reproduce_command(args: argparse.Namespace) -> str:
     if args.fail_on != "none":
         parts.extend(["--fail-on", args.fail_on])
     return " ".join(parts)
-
-
-def _preflight_outputs(out: Path, root: Path, rel_files: list[str]) -> None:
-    """Reject symlinked outputs and attempts to overwrite analyzed sources."""
-    for name in _OUTPUT_FILENAMES:
-        target = out / name
-        ensure_safe_output(target, out)
-        assert_not_source_overwrite(target, root, rel_files)
 
 
 def _normalize_cli_path(path_str: str) -> Path:

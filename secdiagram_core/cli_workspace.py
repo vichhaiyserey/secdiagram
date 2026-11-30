@@ -6,8 +6,16 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
-from .cli_parser import _normalize_cli_path, _preflight_outputs
+from .artifacts import (
+    ArtifactEmissionError,
+    ArtifactOptions,
+    ArtifactRequest,
+    RenderedDocument,
+    emit_artifacts,
+)
+from .cli_parser import _normalize_cli_path
 from .diagram_model import build_diagram_model
 from .diagram_quality import (
     SEVERITY_ORDER,
@@ -17,15 +25,10 @@ from .diagram_quality import (
 )
 from .high_level import HighLevelArchitecture
 from .model import Graph
-from .path_safety import UnsafePathError
-from .render_image import ImageRenderError
-from .render_json import write_json
-from .render_markdown import render_markdown
-from .render_mermaid import build_mermaid_model, render_mermaid
-from .render_sarif import render_sarif
+from .render_mermaid import build_mermaid_model
 from .risk import score_findings
-from .threat_model import Threat, build_threat_model, render_threat_model, summarize_threat_model
-from .threat_review import build_threat_snapshot, render_snapshot, threat_analysis_context
+from .threat_model import build_threat_model, summarize_threat_model
+from .threat_review import threat_analysis_context
 
 
 def _parse_role_args(role_args: list[str]) -> dict[str, str]:
@@ -42,15 +45,18 @@ def _parse_role_args(role_args: list[str]) -> dict[str, str]:
     return manual_roles
 
 
-def _write_threat_outputs(graph: Graph, threats: list[Threat], args: argparse.Namespace, out: Path) -> list[Path]:
-    if not args.security or not {"json", "md"}.intersection(args.format):
-        return []
-    paths = [out / "threat-model.json"]
-    paths[0].write_text(render_snapshot(build_threat_snapshot(graph, threats)), encoding="utf-8", newline="\n")
-    if "md" in args.format:
-        paths.append(out / "THREAT_MODEL.md")
-        paths[-1].write_text(render_threat_model(graph, threats), encoding="utf-8", newline="\n")
-    return paths
+def _workspace_source_files(ws_result: Any, workspace_root: Path) -> list[str]:
+    """Return analyzed files relative to the workspace root for overwrite checks."""
+    root = workspace_root.resolve()
+    files: set[str] = set()
+    for result in ws_result.per_repo.values():
+        try:
+            prefix = result.repo.root.resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            continue
+        for rel in result.repo.rel_files:
+            files.add(rel if prefix == "." else f"{prefix}/{rel}")
+    return sorted(files)
 
 
 def _validate_diagrams(graph: Graph, hla: HighLevelArchitecture, args: argparse.Namespace) -> bool:
@@ -73,7 +79,7 @@ def _validate_diagrams(graph: Graph, hla: HighLevelArchitecture, args: argparse.
 def _run_workspace_mode(args: argparse.Namespace, out: Path, cache_dir: Path | None) -> int:
     """Handle the --workspace flag: analyze multiple repos as a unified product."""
     from .analyzer import run_workspace_analysis
-    from .high_level import build_high_level_architecture, render_mermaid_highlevel
+    from .high_level import build_high_level_architecture
     from .workspace import VALID_ROLES
 
     workspace_root = _normalize_cli_path(args.workspace)
@@ -132,70 +138,38 @@ def _run_workspace_mode(args: argparse.Namespace, out: Path, cache_dir: Path | N
     if args.validate and not _validate_diagrams(graph, hla, args):
         return 1
 
-    out.mkdir(parents=True, exist_ok=True)
-    try:
-        _preflight_outputs(out, workspace_root, [])
-    except UnsafePathError as exc:
-        print(f"secdiagram: {exc}", file=sys.stderr)
-        return 1
-    written: list[Path] = []
-    ws_json_path = out / "workspace.json"
-    ws_json_path.write_text(
-        json.dumps(ws_result.workspace.to_dict(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    written.append(ws_json_path)
-
-    highlevel_mermaid = render_mermaid_highlevel(
-        hla,
-        direction=args.diagram_direction if args.diagram_direction == "LR" else "TB",
+    meta = dict(graph.meta)
+    meta["name"] = ws_result.workspace.name
+    options = ArtifactOptions(
+        formats=frozenset(args.format),
+        detail=args.diagram_detail,
+        direction=args.diagram_direction,
         theme=args.diagram_theme,
+        link_base=args.link_base,
+        max_diagram_nodes=args.max_diagram_nodes,
+        security=args.security,
+        max_output_bytes=args.max_output_bytes,
     )
-
-    mermaid_text: str | None = None
-
+    request = ArtifactRequest(
+        out=out,
+        root=workspace_root,
+        rel_files=_workspace_source_files(ws_result, workspace_root),
+        graph=graph,
+        hla=hla,
+        meta=meta,
+        options=options,
+        threats=tuple(threats),
+        documents=(
+            RenderedDocument(
+                "workspace.json",
+                json.dumps(ws_result.workspace.to_dict(), indent=2, sort_keys=True) + "\n",
+            ),
+        ),
+    )
     try:
-        written.extend(_write_threat_outputs(graph, threats, args, out))
-        if "json" in args.format:
-            path = out / "graph.json"
-            write_json(graph, path)
-            written.append(path)
-        if "md" in args.format:
-            path = out / "ARCHITECTURE.md"
-            meta = dict(graph.meta)
-            meta["name"] = ws_result.workspace.name
-            path.write_text(
-                render_markdown(graph, meta, high_level_mermaid=highlevel_mermaid),
-                encoding="utf-8",
-                newline="\n",
-            )
-            written.append(path)
-        if "mermaid" in args.format:
-            if args.diagram_detail in {"high-level", "overview"}:
-                mermaid_text = highlevel_mermaid
-            else:
-                mermaid_text = render_mermaid(
-                    graph,
-                    link_base=args.link_base,
-                    detail=args.diagram_detail,
-                    direction=args.diagram_direction,
-                    theme=args.diagram_theme,
-                    max_diagram_nodes=args.max_diagram_nodes,
-                )
-            path = out / "diagram.mmd"
-            path.write_text(mermaid_text, encoding="utf-8", newline="\n")
-            written.append(path)
-
-            hl_path = out / "diagram-highlevel.mmd"
-            hl_path.write_text(highlevel_mermaid, encoding="utf-8", newline="\n")
-            written.append(hl_path)
-        if "sarif" in args.format:
-            path = out / "security.sarif"
-            path.write_text(render_sarif(graph), encoding="utf-8", newline="\n")
-            written.append(path)
-    except (OSError, ImageRenderError) as exc:
-        print(f"secdiagram: could not write output: {exc}", file=sys.stderr)
+        written = emit_artifacts(request)
+    except ArtifactEmissionError as exc:
+        print(f"secdiagram: could not {exc.stage} output: {exc.cause}", file=sys.stderr)
         return 1
 
     if not args.quiet:
