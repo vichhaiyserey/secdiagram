@@ -241,6 +241,7 @@ For comprehensive guides, references, and deployment patterns, see:
 | [**Python Public Facade & Developer API**](docs/PYTHON_API.md) | Stable facade (`secdiagram_core`), taint/reachability queries, SCA bridge, and cache serialization. |
 | [**Task Tracking Guide**](docs/TASK_TRACKING.md) | GitHub Issues & Projects v2 task lifecycle tracking with `taskctl.py`. |
 | [**Test Contracts & Validation**](docs/TEST_VALIDATION.md) | Meaningful test conditions, isolated fault checks, cross-platform verification and known gaps. |
+| [**SAST Accuracy Benchmarks**](docs/SAST_BENCHMARK.md) | Score secdiagram against OWASP Benchmark (Python/Java), Juliet/SARD and SecBench.js with a stdlib harness, then publish reproducible per-CWE scorecards. |
 
 ---
 
@@ -251,6 +252,18 @@ For comprehensive guides, references, and deployment patterns, see:
 ```bash
 # Run unit test suite:
 python -m unittest discover -s tests -v
+```
+
+Detection accuracy is measured, not assumed. `scripts/benchmark_sast.py` scores a
+SARIF report against an OWASP-style answer key and reports TPR, FPR and Youden J
+overall and per CWE. See [SAST accuracy benchmarks](docs/SAST_BENCHMARK.md) for
+the protocol, datasets and publication checklist.
+
+```bash
+python scripts/benchmark_sast.py --sarif out/security.sarif \
+  --expected expectedresults-0.1.csv \
+  --benchmark-name "OWASP Benchmark for Python" --benchmark-version v0.1 \
+  --out-dir benchmarks/scorecards/owasp-python-0.1
 ```
 
 ---
