@@ -83,6 +83,56 @@ Agents must **NEVER** violate these 8 cardinal rules:
     3. **Privilege & Sandboxing**: Verify that running as unprivileged user `secdiagram` (`uid 10001`) with read-only/volume mounts prevents exploitation or privilege escalation.
     4. **Audit Trail Documentation**: Record the formal analysis citing specific CVE ID, affected package/version, CVSS score, reachability rationale, non-exploitability proof, and upstream tracking issue in a documented security audit or baseline before allowing the push to proceed.
 
+### Rule 7.1: Three-Tier Vulnerability Remediation Workflow
+
+Every CRITICAL/HIGH scan result must be triaged through this decision tree. Do not skip tiers and never jump straight to suppression. Fix first; only document a suppression when the vulnerability is provably unreachable and no upstream fix exists.
+
+```mermaid
+flowchart TD
+    Scan["Run Scans (Trivy image/fs, pip-audit, Bandit)"] --> Identify{"Critical / High Found?"}
+    Identify -- No --> Pass["Pass Verification"]
+    Identify -- Yes --> FixAvail{"Is an Upstream Fix Available?"}
+
+    FixAvail -- Yes --> CheckImpact{"Does Fix Have Breaking Impact?"}
+    CheckImpact -- No --> Tier1["Tier 1: Fix Immediately (Zero-Impact)<br/>- Bump base @sha256 digest<br/>- npm lockfile update<br/>- apk security upgrade"]
+    Tier1 --> Verify["Run Verification Suite & Tests"]
+    Verify --> Pass
+
+    CheckImpact -- Yes --> Tier2["Tier 2: Fix Where Feasible (Managed Impact)<br/>- Refactor / replace dependency<br/>- Update code & fixtures<br/>- Verify compatibility"]
+    Tier2 --> Verify
+
+    FixAvail -- No --> Tier3["Tier 3: Assess, Report & Action Plan<br/>1. Contextual Reachability Analysis<br/>2. Document in .trivyignore.yaml<br/>3. Action Plan (upstream tracker + expiry)"]
+    Tier3 --> Exploitable{"Reachable & Exploitable?"}
+    Exploitable -- Yes --> Block["Hard Block: Push Rejected"]
+    Exploitable -- No --> DocumentedPass["Pass Gate with Documented, Expiring Baseline Entry"]
+```
+
+**Tier 1 — Fix Where No Impact (Immediate Zero-Risk Remediation)**
+- **When**: A patch exists and applying it introduces zero breaking changes, zero API regressions, and preserves the zero-runtime-dependency rule.
+- **Agent actions**:
+  1. **Base image bumps**: Update `@sha256:` digest pins in `Dockerfile` / `docker-compose.yml` to the latest official vendor release.
+  2. **OS package security upgrades**: Keep container build layers on security-only updates (e.g. `apk upgrade --no-cache`), never broad distro upgrades.
+  3. **Dev/lockfile dependency upgrades**: Bump exact `==` pins in `pyproject.toml` `[dev]`, or update `package.json` and regenerate the committed lockfile before running `npm ci`.
+  4. **Verification**: Run unit tests, `ruff`, `mypy`, `bandit`, and container smoke tests. If clean, commit immediately.
+
+**Tier 2 — Fix Where Feasible (Managed Impact Remediation)**
+- **When**: A fix exists but requires minor architectural adjustment, removing a redundant package, or updating fixtures.
+- **Agent actions**:
+  1. **Attack surface reduction**: If a vulnerable utility/tool is not strictly required at runtime (e.g. build packages or test utilities left in the final image stage), remove it from the runtime image rather than patching it.
+  2. **Refactoring**: If a library method has a known vulnerability sink, refactor to a safe stdlib alternative or sanitize input before the sink.
+  3. **Regression validation**: Prove zero functional regression across unit tests, graph builder, and image rendering.
+
+**Tier 3 — Assess, Report & Action Plan (When No Upstream Fix Exists)**
+- **When**: No vendor patch is available yet (e.g. upstream Alpine/Node base image CVE), or fixing would break core functionality without an upstream resolution.
+- **Agent actions**:
+  1. **Formal contextual reachability & exploitability assessment**:
+     - *Execution call graph*: Prove whether the vulnerable function/binary is ever loaded or called by the secdiagram CLI, server, or Mermaid CLI.
+     - *Ingress & attack surface*: Verify whether any network ports are listening or exposed to untrusted traffic.
+     - *Privilege & boundary*: Confirm that running as non-root user `secdiagram` (uid 10001) prevents exploitation or privilege escalation.
+     - *Verdict*: If reachable/exploitable, hard-block the push. If proven unreachable, proceed to step 2.
+  2. **Report in the governed baseline (`.trivyignore.yaml`)**: Regenerate via `scripts/refresh_image_baseline.py` from a Trivy JSON report. Each entry must carry a `statement` (CVE, affected package/version, reachability rationale, exploitability proof) and a future `expired_at`. Fixable findings are rejected by the generator and always block the gate.
+  3. **Action plan & upstream tracking**: Record the upstream tracking URL (Alpine/Debian Security Tracker, NVD, GitHub Advisory), set a defined review expiry, refresh `docs/IMAGE_SECURITY_BASELINE.md`, and include the assessment summary in the PR description and commit notes.
+
 ### Rule 8: Mandatory Task Tracking (Init -> Progress -> Done)
 - **Constraint**: Every non-trivial change must be tracked on GitHub Issues and the Projects v2 board. GitHub is the source of truth; the local cache under `.secdiagram/tasks/` is a read-only, gitignored snapshot.
 - **Action**:
@@ -185,9 +235,9 @@ docker run --rm -v "${PWD}:/repo" secdiagram:verify --dir /repo/tests/fixtures/s
 
 ### Step 5: Run Container Image Vulnerability Scan with Trivy
 ```bash
-trivy image --severity CRITICAL,HIGH secdiagram:verify
+trivy image --severity CRITICAL,HIGH --ignorefile .trivyignore.yaml --exit-code 1 secdiagram:verify
 ```
-- **Requirement**: Zero unresolved Critical or High vulnerabilities. In accordance with Rule 7, any unfixable upstream base image CVE must have a documented Contextual Reachability Analysis confirming that the finding is neither reachable nor exploitable in `secdiagram` before publication or release. Otherwise, the image is blocked from publication.
+- **Requirement**: Zero unresolved Critical or High vulnerabilities. In accordance with Rule 7, any unfixable upstream base image CVE must have a documented Contextual Reachability Analysis confirming that the finding is neither reachable nor exploitable in `secdiagram` before publication or release. The reviewed, expiring baseline lives in `.trivyignore.yaml` and is refreshed with `scripts/refresh_image_baseline.py`; a new unassessed finding fails the gate (CI uses `exit-code: "1"`), so extend the baseline only after completing a Tier 3 assessment. Otherwise, the image is blocked from publication.
 
 ### Step 6: Verify Git Working Tree
 ```bash
@@ -240,6 +290,11 @@ git diff
      - *Triggerability*: Assess whether inputs supplied to `secdiagram` (e.g., analyzed source repositories, CLI arguments) can flow into the vulnerable component.
      - *Network Exposure*: Confirm that no unauthenticated network services expose the vulnerable component to untrusted traffic.
      - *Documentation*: Record all findings, justifications, and verification steps in project security documentation, audit notes, or inline scanner configurations prior to container publication.
+   - **Three-Tier Execution Framework** (full decision tree in Rule 7.1):
+     - *Tier 1 — Fix where no impact*: Bump base image digests, apply security-only OS package upgrades, and update dev/lockfile pins when the change is zero-impact. Verify with tests, lint, type checks, SAST, and container smoke tests, then commit.
+     - *Tier 2 — Fix where feasible*: Remove non-runtime packages from the final image, refactor around vulnerable sinks, update fixtures, and prove zero functional regression.
+     - *Tier 3 — Assess, report & action plan*: When no upstream fix exists, perform the formal reachability/exploitability assessment. If reachable and exploitable, hard-block publication. If provably unreachable, document the CVE in `.trivyignore.yaml` with the auditable rationale, upstream tracker, and expiry, then allow the gate to pass.
+   - **`.trivyignore.yaml` Discipline**: Every entry must contain a CVE, affected package/version, reachability analysis, exploitability proof, action plan, upstream tracker URL, and a future `expired_at`. Regenerate with `scripts/refresh_image_baseline.py` rather than editing by hand; never delete an entry without re-running the assessment, and never list a reachable or exploitable CVE.
 
 ---
 
@@ -285,7 +340,7 @@ When creating branches, committing changes, or pushing on behalf of the user, AI
      python scripts/taskctl.py validate --offline
      docker build -t secdiagram:verify .
      docker run --rm secdiagram:verify --help
-     trivy image --severity CRITICAL,HIGH secdiagram:verify
+     trivy image --severity CRITICAL,HIGH --ignorefile .trivyignore.yaml --exit-code 1 secdiagram:verify
      git push origin develop
      ```
    - Open a Pull Request targeting `develop` when human review is required.
