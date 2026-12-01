@@ -16,6 +16,13 @@ _CALL = re.compile(r"(?<![.\w$])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(")
 _DART_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
 _DIRECTIVE = re.compile(r"(?m)^\s*import\b[^;]*;")
 _PREFIX = re.compile(r"\bas\s+([A-Za-z_]\w*)\b")
+_DART_ENTRY_METHODS = frozenset({
+    "build",
+    "createState",
+    "initState",
+    "didChangeDependencies",
+    "didUpdateWidget",
+})
 
 
 def _unambiguous_prefixes(masked: str, aliases: set[str]) -> set[str]:
@@ -65,6 +72,11 @@ def correlate(graph: Graph, index: PolyglotIndex, findings: list[Finding]) -> No
             continue
         aliases: dict[str, tuple[str, str] | None] = {}
         source_hash = hashlib.sha256(pf.text.encode("utf-8")).hexdigest()
+        view_classes = {
+            symbol.qualname
+            for symbol in pf.symbols
+            if symbol.kind == "class" and symbol.stereotype == "view"
+        }
         for match in _IMPORT.finditer(pf.code):
             if not pf.masked[match.start(1):match.end(1)].strip():
                 continue
@@ -85,7 +97,11 @@ def correlate(graph: Graph, index: PolyglotIndex, findings: list[Finding]) -> No
             node_id = symbol_node_id(pf, symbol)
             if node_id not in graph.nodes:
                 continue
-            if symbol.kind == "endpoint" or (symbol.name == "main" and not symbol.container):
+            if symbol.kind == "endpoint" or (symbol.name == "main" and not symbol.container) or (
+                symbol.kind == "method"
+                and symbol.name in _DART_ENTRY_METHODS
+                and symbol.container in view_classes
+            ):
                 if not {"test", "integration_test", "test_driver"}.intersection(PurePosixPath(path).parts) and not path.endswith("_test.dart"):
                     entries.add(node_id)
             if not aliases:
