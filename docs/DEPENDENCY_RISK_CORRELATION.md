@@ -17,6 +17,11 @@ qualified package call connected to an entry point by call edges establishes
 package reachability. The graph records the path and source evidence. Unqualified
 symbols, dynamic dispatch and Flutter callbacks can escape correlation.
 
+Framework-invoked Flutter widget and state lifecycle overrides (`build`,
+`createState`, `initState`, `didChangeDependencies`, `didUpdateWidget`) are entry
+points too, so package calls made from UI code are prioritized as reachable. They
+do not enable enforcement: the reviewed gate still requires a route endpoint.
+
 Risk scoring weights inventory, imports and package call paths differently.
 Package reachability is evidence for prioritization. Trivy findings remain in
 CycloneDX in-triage state and cannot block policy because this implementation
