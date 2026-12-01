@@ -136,11 +136,13 @@ resolved inventory version, and scanner-proposed fix remain separate.
 
 Duplicate records with the same normalized advisory identifier and scoped
 package identity retain the highest reported severity and a duplicate count.
-Conflicting proposed fixes stay visible and prevent a resolved disposition.
-Trivy targets are scoped by path, class, ecosystem and installed version.
-CycloneDX findings are scoped by the referenced component in each document.
-Different advisory IDs and unverified identities across scanner sources remain
-separate.
+When Trivy and CycloneDX name the same advisory, package and version, the Trivy
+record stays canonical: it keeps the inventory node, fixes and reachability,
+absorbs the SBOM severity and evidence, records both sources plus the SBOM
+report and component reference, and the SBOM copy is dropped. Different
+advisory IDs, packages or versions remain separate. Trivy targets are scoped by
+path, class, ecosystem and installed version. CycloneDX findings are scoped by
+the referenced component in each document.
 
 ### Pub advisory ranges and repository binding
 

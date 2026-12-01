@@ -69,6 +69,96 @@ class DependencyInventoryTests(unittest.TestCase):
             vex = json.loads(render_vex(result))
             self.assertEqual(vex["vulnerabilities"][0]["analysis"]["state"], "in_triage")
 
+    def test_same_advisory_merges_trivy_and_sbom(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "pubspec.yaml").write_text("dependencies:\n  dio: any\n", encoding="utf-8")
+            (root / "pubspec.lock").write_text(
+                'packages:\n  dio:\n    version: "5.4.0"\n', encoding="utf-8",
+            )
+            packages, _ = pub_inventory(root, ["pubspec.yaml", "pubspec.lock"])
+            graph = Graph()
+            add_inventory(graph, packages)
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"Results": [{"Target": "pubspec.lock", "Vulnerabilities": [{
+                "VulnerabilityID": "CVE-2026-0001", "PkgName": "dio", "InstalledVersion": "5.4.0",
+                "Severity": "MEDIUM", "FixedVersion": "5.4.1",
+            }]}]}), encoding="utf-8")
+            sbom = root / "sbom.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6",
+                "components": [{"bom-ref": "dio-ref", "name": "dio", "version": "5.4.0"}],
+                "vulnerabilities": [{
+                    "id": "CVE-2026-0001", "ratings": [{"severity": "critical"}],
+                    "affects": [{"ref": "dio-ref"}],
+                }],
+            }), encoding="utf-8")
+            finding, = import_reports(graph, trivy, sbom)
+            self.assertEqual(finding.source, "trivy")
+            self.assertEqual(finding.severity, "critical")
+            self.assertEqual(finding.metadata["sources"], ["cyclonedx", "trivy"])
+            self.assertEqual(finding.metadata["duplicate_records"], 1)
+            self.assertEqual(finding.metadata["fixed_versions"], ["5.4.1"])
+            self.assertEqual(finding.metadata["sbom_report"], "sbom.json")
+            self.assertEqual(finding.metadata["sbom_component_ref"], "dio-ref")
+            self.assertEqual(graph.nodes[finding.node_id].name, "dio")
+
+    def test_cross_scanner_reconciliation_requires_same_version(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "pubspec.yaml").write_text("dependencies:\n  dio: any\n", encoding="utf-8")
+            (root / "pubspec.lock").write_text(
+                'packages:\n  dio:\n    version: "5.4.0"\n', encoding="utf-8",
+            )
+            packages, _ = pub_inventory(root, ["pubspec.yaml", "pubspec.lock"])
+            graph = Graph()
+            add_inventory(graph, packages)
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"Results": [{"Target": "pubspec.lock", "Vulnerabilities": [{
+                "VulnerabilityID": "CVE-2026-0001", "PkgName": "dio", "InstalledVersion": "5.4.0",
+            }]}]}), encoding="utf-8")
+            sbom = root / "sbom.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6",
+                "components": [{"bom-ref": "dio-ref", "name": "dio", "version": "5.5.0"}],
+                "vulnerabilities": [{
+                    "id": "CVE-2026-0001", "ratings": [{"severity": "high"}],
+                    "affects": [{"ref": "dio-ref"}],
+                }],
+            }), encoding="utf-8")
+            self.assertEqual(len(import_reports(graph, trivy, sbom)), 2)
+
+    def test_cross_scanner_reconciliation_requires_same_advisory(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "pubspec.yaml").write_text("dependencies:\n  dio: any\n", encoding="utf-8")
+            (root / "pubspec.lock").write_text(
+                'packages:\n  dio:\n    version: "5.4.0"\n', encoding="utf-8",
+            )
+            packages, _ = pub_inventory(root, ["pubspec.yaml", "pubspec.lock"])
+            graph = Graph()
+            add_inventory(graph, packages)
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"Results": [{"Target": "pubspec.lock", "Vulnerabilities": [{
+                "VulnerabilityID": "CVE-2026-0001", "PkgName": "dio", "InstalledVersion": "5.4.0",
+            }]}]}), encoding="utf-8")
+            sbom = root / "sbom.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6",
+                "components": [{"bom-ref": "dio-ref", "name": "dio", "version": "5.4.0"}],
+                "vulnerabilities": [{
+                    "id": "CVE-2026-0002", "ratings": [{"severity": "high"}],
+                    "affects": [{"ref": "dio-ref"}],
+                }],
+            }), encoding="utf-8")
+            self.assertEqual(len(import_reports(graph, trivy, sbom)), 2)
+
     def test_sbom_advisory_uses_component_reference(self):
         import json
 
