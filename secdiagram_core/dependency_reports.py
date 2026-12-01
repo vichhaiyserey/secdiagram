@@ -66,6 +66,66 @@ def _recommendation(fixed: str, resolved: bool) -> str:
     return "Check the local advisory for a supported fix and review application usage."
 
 
+def _identity_key(finding: Finding) -> tuple[str, str, str] | None:
+    advisory = _advisory_id(finding.external_id)
+    package = str(finding.metadata.get("package") or "")
+    version = str(finding.metadata.get("version") or "")
+    if not advisory or not package or not version:
+        return None
+    return advisory, package, version
+
+
+def _strings(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _absorb_sbom(canonical: Finding, sbom: Finding) -> None:
+    if SEVERITY_RANK.get(sbom.severity, 0) > SEVERITY_RANK.get(canonical.severity, 0):
+        canonical.severity = sbom.severity
+    canonical.metadata["duplicate_records"] = int(canonical.metadata.get("duplicate_records") or 0) + 1
+    sources = {*_strings(canonical.metadata.get("sources")), canonical.source, sbom.source}
+    canonical.metadata["sources"] = sorted(sources)
+    canonical.metadata["sbom_report"] = str(sbom.metadata.get("report") or "")
+    canonical.metadata["sbom_component_ref"] = str(sbom.metadata.get("component_ref") or "")
+    advisories = {*_strings(canonical.metadata.get("cves")), canonical.external_id, sbom.external_id}
+    canonical.metadata["cves"] = sorted(item for item in advisories if item)
+    fixes = {
+        *_strings(canonical.metadata.get("fixed_versions")),
+        *_strings(sbom.metadata.get("fixed_versions")),
+        str(canonical.metadata.get("fixed_version") or ""),
+        str(sbom.metadata.get("fixed_version") or ""),
+    } - {""}
+    if fixes:
+        canonical.metadata["fixed_versions"] = sorted(fixes)
+        if len(fixes) == 1:
+            canonical.metadata["fixed_version"] = next(iter(fixes))
+    seen = {(loc.path, loc.line) for loc in canonical.evidence}
+    for loc in sbom.evidence:
+        if (loc.path, loc.line) not in seen:
+            canonical.evidence.append(loc)
+            seen.add((loc.path, loc.line))
+
+
+def _reconcile_scanners(findings: list[Finding]) -> list[Finding]:
+    """Fold a matching CycloneDX finding into its canonical Trivy record."""
+    trivy: dict[tuple[str, str, str], Finding] = {}
+    for finding in findings:
+        if finding.source == "trivy":
+            key = _identity_key(finding)
+            if key is not None:
+                trivy.setdefault(key, finding)
+    reconciled = []
+    for finding in findings:
+        if finding.source == "cyclonedx":
+            key = _identity_key(finding)
+            canonical = trivy.get(key) if key is not None else None
+            if canonical is not None:
+                _absorb_sbom(canonical, finding)
+                continue
+        reconciled.append(finding)
+    return reconciled
+
+
 def import_reports(
     graph: Graph, trivy: Path | None, sbom: Path | None,
     verified: dict[str, dict[str, Any]] | None = None,
@@ -206,4 +266,4 @@ def import_reports(
                 ))
     if summaries:
         graph.meta["dependency_reports"] = summaries
-    return dedupe_findings(findings)
+    return _reconcile_scanners(dedupe_findings(findings))
