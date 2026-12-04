@@ -254,6 +254,125 @@ def vex_schema() -> dict[str, Any]:
     )
 
 
+def _evidence_record() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "model": {"type": "string"},
+            "id": {"type": "string", "minLength": 1},
+            "title": {"type": "string"},
+            "message": {"type": "string"},
+            "type": {"type": "string", "enum": ["sast", "sca", "dast", "iac", "secret", "runtime"]},
+            "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"]},
+            "evidence_state": {
+                "type": "string",
+                "enum": [
+                    "unverified",
+                    "static_corroborated",
+                    "runtime_observed",
+                    "advisory_corroborated",
+                    "accepted",
+                    "fixed",
+                    "retest_required",
+                ],
+            },
+            "vulnerability": {"type": "object"},
+            "component": {"type": ["object", "null"]},
+            "location": {"type": ["object", "null"]},
+            "endpoint": {"type": ["string", "null"]},
+            "sink": {"type": ["object", "null"]},
+            "environment": {"type": "string"},
+            "sources": {"type": "array", "items": {"type": "string"}},
+            "finding_ids": {"type": "array", "items": {"type": "string"}},
+            "dedupe_keys": {"type": "array", "items": {"type": "string"}},
+            "evidence": {"type": "array", "items": _loc()},
+            "trace": {"type": "array", "items": _loc()},
+            "evidence_links": {"type": "array", "items": {"type": "string"}},
+            "risk": {"type": "object"},
+            "owner": {"type": "string"},
+            "due_date": {"type": "string"},
+            "ticket": {"type": ["object", "null"]},
+            "fix": {"type": ["object", "null"]},
+            "verification": {"type": ["object", "null"]},
+            "acceptance": {"type": ["object", "null"]},
+            "remediation": {"type": "object"},
+            "provenance": {"type": "object"},
+            "metadata": {"type": "object"},
+            "lifecycle": {"type": "object"},
+        },
+        "required": [
+            "model",
+            "id",
+            "title",
+            "type",
+            "severity",
+            "evidence_state",
+            "sources",
+            "evidence",
+            "risk",
+            "owner",
+            "lifecycle",
+        ],
+    }
+
+
+def evidence_snapshot_schema() -> dict[str, Any]:
+    return _object(
+        {
+            "kind": {"const": "secdiagram-evidence-snapshot"},
+            "schema_version": {"type": "integer", "minimum": 1},
+            "model": {"type": "string"},
+            "snapshot_id": {"type": "string", "minLength": 1},
+            "repository": {"type": "object"},
+            "environment": {"type": "string"},
+            "reports": {"type": "array", "items": {"type": "object"}},
+            "canonical_sha256": {"type": "string", "minLength": 64},
+            "finding_count": {"type": "integer", "minimum": 0},
+            "findings": {"type": "array", "items": _evidence_record()},
+            "meta": {"type": "object"},
+        },
+        required=[
+            "kind",
+            "schema_version",
+            "model",
+            "snapshot_id",
+            "repository",
+            "reports",
+            "canonical_sha256",
+            "finding_count",
+            "findings",
+        ],
+        title="secdiagram evidence-snapshot.json",
+    )
+
+
+def backlog_schema() -> dict[str, Any]:
+    return _object(
+        {
+            "kind": {"const": "secdiagram-remediation-backlog"},
+            "schema_version": {"type": "integer", "minimum": 1},
+            "model": {"type": "string"},
+            "canonical_model": {"type": "string"},
+            "as_of": {"type": "string"},
+            "snapshot_id": {"type": "string"},
+            "repository": {"type": "object"},
+            "environment": {"type": "string"},
+            "summary": {"type": "object"},
+            "items": {"type": "array", "items": _evidence_record()},
+        },
+        required=[
+            "kind",
+            "schema_version",
+            "model",
+            "as_of",
+            "repository",
+            "summary",
+            "items",
+        ],
+        title="secdiagram backlog.json",
+    )
+
+
 def cli_envelope_schema() -> dict[str, Any]:
     return _object(
         {
@@ -279,6 +398,8 @@ _SCHEMA_BUILDERS = {
     "audit": audit_schema,
     "workspace": workspace_schema,
     "vex": vex_schema,
+    "evidence-snapshot": evidence_snapshot_schema,
+    "backlog": backlog_schema,
     "cli-envelope": cli_envelope_schema,
 }
 

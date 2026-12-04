@@ -180,6 +180,9 @@ The default formats are `json,md,mermaid`. Artifacts go to `<repo>/.secdiagram/`
 - `SECURITY_REVIEW.md` / `security-report.html` — Standalone security review (`--security-report md|html|both`).
 - `NARRATIVE.md` — Optional evidence-grounded AI review (`--llm` / `--ollama`).
 - `security.baseline.json` — Accepted-findings baseline (`--create-baseline`, then `--baseline`).
+- `backlog.json` / `BACKLOG.md` — Correlated remediation backlog with owner, deterministic due date, risk decision, ticket, fix commit, and verification result (`--backlog`; requires `--backlog-as-of`).
+- `jira-issues.json` / `gitlab-issues.json` / `github-issues.json` — Offline import-ready tracker payloads.
+- `evidence-snapshots/<snapshot_id>.json` — Immutable, content-addressed evidence snapshot with report SHA-256 hashes (`--evidence-snapshot`).
 
 ### Analysis coverage and evidence
 

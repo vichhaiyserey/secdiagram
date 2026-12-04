@@ -103,7 +103,7 @@ for finding in result.graph.sorted_findings():
     print(finding.remediation["commands"])
 ```
 
-The same objects appear in `graph.to_dict()["findings"]` and the REST API. `schema_version` remains `1`; `schema_features` lists the additive fields (`finding.assessment/v1`, `finding.rule/v1`, `finding.provenance/v1`, `finding.remediation/v1`).
+The same objects appear in `graph.to_dict()["findings"]` and the REST API. `schema_version` remains `1`; `schema_features` lists the additive fields (`finding.assessment/v1`, `finding.rule/v1`, `finding.provenance/v1`, `finding.remediation/v1`, `finding.lifecycle/v1`, `evidence.snapshot/v1`, `remediation.backlog/v1`).
 
 ---
 

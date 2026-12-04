@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 from . import __version__
@@ -38,13 +39,9 @@ def _security_reproduce_command(args: argparse.Namespace) -> str:
     def quote(value: str) -> str:
         return f'"{value}"' if " " in value else value
 
-    parts = [
-        "secdiagram",
-        "--dir",
-        quote(args.dir),
-        "--security-report",
-        args.security_report,
-    ]
+    parts = ["secdiagram", "--dir", quote(args.dir)]
+    if args.security_report:
+        parts.extend(["--security-report", args.security_report])
     if args.sonarqube_report:
         parts.extend(["--sonarqube-report", quote(args.sonarqube_report)])
     for option in ("trivy_report", "sbom"):
@@ -240,6 +237,48 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="PATH",
         help="validate imported CVEs against a local CISA KEV/NVD/OSV JSON file or directory (repeatable)",
+    )
+    parser.add_argument(
+        "--evidence-snapshot",
+        action="store_true",
+        help=(
+            "write an immutable, content-addressed canonical evidence snapshot under "
+            "<out>/evidence-snapshots/ with SHA-256 hashes of imported reports"
+        ),
+    )
+    parser.add_argument(
+        "--backlog",
+        choices=("jira", "gitlab", "github", "all"),
+        default=None,
+        help="export a remediation-ready backlog for Jira, GitLab, or GitHub (requires --backlog-as-of)",
+    )
+    parser.add_argument(
+        "--backlog-as-of",
+        type=date.fromisoformat,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="reference date for deterministic priority-based due dates (required with --backlog)",
+    )
+    parser.add_argument(
+        "--backlog-owner",
+        default="unassigned",
+        metavar="NAME",
+        help="default backlog owner when a finding or lifecycle file does not name one (default: unassigned)",
+    )
+    parser.add_argument(
+        "--backlog-link-base",
+        default=None,
+        metavar="URL",
+        help="base URL for clickable source evidence links (defaults to --link-base)",
+    )
+    parser.add_argument(
+        "--lifecycle",
+        default=None,
+        metavar="FILE",
+        help=(
+            "JSON lifecycle overrides keyed by finding id, dedupe key, or CVE: owner, due_date, "
+            "ticket, fix_commit, verification_result, acceptance, and status"
+        ),
     )
     parser.add_argument(
         "--run-trivy",
