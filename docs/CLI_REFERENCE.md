@@ -26,6 +26,9 @@ secdiagram [-h] [--dir DIR] [--out OUT] [--format FORMAT]
            [--sonarqube-report PATH] [--xray-report PATH]
            [--zap-report PATH] [--nuclei-report PATH]
            [--advisory-db PATH]
+           [--evidence-snapshot]
+           [--backlog {jira,gitlab,github,all}] [--backlog-as-of YYYY-MM-DD]
+           [--backlog-owner NAME] [--backlog-link-base URL] [--lifecycle FILE]
            [--link-base LINK_BASE]
            [--image [FORMAT]] [--image-format {png,svg,pdf}]
            [--image-provider {auto,local,kroki,mermaid.ink}]
@@ -86,6 +89,12 @@ secdiagram [-h] [--dir DIR] [--out OUT] [--format FORMAT]
 | `--zap-report PATH` | `none` | Import an OWASP ZAP Traditional JSON report as runtime findings and endpoint evidence. Reports are correlated with static routes; no scanner process or network target is used |
 | `--nuclei-report PATH` | `none` | Import Nuclei JSONL/JSON output as runtime findings and endpoint evidence. HTTP observations annotate matched endpoint nodes and `graph.meta.runtime_analysis` |
 | `--advisory-db PATH` | `none` | Validate imported CVEs against a local CISA KEV/NVD/OSV JSON file or directory (repeatable) |
+| `--evidence-snapshot` | `false` | Write an immutable, content-addressed canonical evidence snapshot to `<out>/evidence-snapshots/<snapshot_id>.json`, including SHA-256 hashes of imported reports |
+| `--backlog {jira,gitlab,github,all}` | `none` | Export a remediation backlog (`backlog.json`, `BACKLOG.md`) plus import-ready tracker payloads. Requires `--backlog-as-of` |
+| `--backlog-as-of YYYY-MM-DD` | `none` | Reference date for deterministic priority due dates (P0 +3d, P1 +7d, P2 +30d, P3 +90d) |
+| `--backlog-owner NAME` | `unassigned` | Default owner when the finding or lifecycle file does not name one |
+| `--backlog-link-base URL` | `--link-base` | Base URL for clickable source evidence links in backlog items |
+| `--lifecycle FILE` | `none` | JSON overrides keyed by finding id, dedupe key, correlation key, or CVE: owner, due date, ticket, fix commit, verification result, acceptance, and status |
 | `--min-confidence SCORE` | `0.5` | Drop call/inheritance edges below this confidence (`0.0`-`1.0`) |
 | `--min-finding-confidence SCORE` | `0.0` | Drop security findings below this confidence (`0.0`-`1.0`) |
 | `--fail-on SEVERITY` | `none` | Return exit code `2` if findings meet or exceed severity threshold: `critical`, `high`, `medium`, `low`, `info`, `block` (policy block decisions; implies `--policy strict`), `none` |
@@ -235,6 +244,53 @@ secdiagram --dir . --zap-report zap.json --nuclei-report nuclei.jsonl \
 ```
 
 Runtime-confirmed critical/high findings carry `runtimeConfirmed` in SARIF and can satisfy the strict policy reachability gate; endpoints observed at runtime are annotated in `graph.json` under `runtime_observed` and summarized in `meta.runtime_analysis`.
+
+### Evidence Snapshots and Remediation Backlog
+
+```bash
+secdiagram --dir . --offline \
+  --sonarqube-report sonar.json --trivy-report trivy.json --sbom sbom.cdx.json \
+  --zap-report zap.json --nuclei-report nuclei.jsonl \
+  --evidence-snapshot --backlog all --backlog-as-of 2026-01-01 \
+  --backlog-owner security-team \
+  --link-base https://github.com/org/repo/blob/main \
+  --lifecycle lifecycle.json
+```
+
+Every scanner input is normalized into one canonical finding record with a stable
+`dedupe_key` and a cross-source `correlation_key`. The evidence state is explicit:
+`unverified`, `static_corroborated`, `runtime_observed`, `advisory_corroborated`,
+`accepted`, `fixed`, or `retest_required`. Lifecycle stages (`discovered`,
+`correlated`, `verified`, `risk_ranked`, `assigned`, `remediated`, `retested`,
+`closed`) show how far each item has progressed.
+
+`--evidence-snapshot` writes `evidence-snapshots/<snapshot_id>.json`. The snapshot
+id is derived from the repository commit, configuration hash, canonical findings,
+and report SHA-256 hashes, so re-running the same inputs reproduces the same file.
+Snapshots are write-once: a changed payload with an existing id is rejected.
+
+`--backlog` writes `backlog.json`, `BACKLOG.md`, and the selected tracker payloads
+(`jira-issues.json`, `gitlab-issues.json`, `github-issues.json`). No tracker API is
+called; the JSON files are import-ready offline. Due dates require an explicit
+`--backlog-as-of` reference date so output stays byte-for-byte deterministic.
+`--lifecycle` is optional and accepts either a flat object or a
+`{"version": 1, "findings": {...}}` wrapper. Example:
+
+```json
+{
+  "finding-1": {
+    "owner": "alice",
+    "ticket": {"id": "SEC-42", "url": "https://tracker/SEC-42", "provider": "jira"},
+    "fix_commit": "cafebabe",
+    "verification_result": "passed",
+    "retested_at": "2026-02-01"
+  },
+  "CVE-2026-0001": {"acceptance_reason": "Mitigated by WAF", "acceptance_expires": "2026-06-30"}
+}
+```
+
+The backlog is a trace, not a replacement for the scanners: an item still cites
+the original source, rule id, location, sink, risk decision, and evidence links.
 
 ### Scale-Optimized Monorepo Analysis with Shared Cache
 ```bash

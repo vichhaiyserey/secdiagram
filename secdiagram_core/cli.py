@@ -19,6 +19,14 @@ from .artifacts import (
     emit_artifacts,
     highlevel_diagram,
 )
+from .backlog import (
+    build_backlog,
+    render_backlog_json,
+    render_backlog_markdown,
+    render_github_issues,
+    render_gitlab_issues,
+    render_jira_issues,
+)
 from .baseline import apply_baseline, ignore_baseline, load_suppressions, write_baseline
 from .cli_commands import audit_main, server_main, studio_main, threat_diff_main
 from .cli_parser import (
@@ -33,6 +41,12 @@ from .cli_workspace import (
     _validate_diagrams,
 )
 from .discover import discover
+from .evidence_model import (
+    EvidenceSnapshotError,
+    build_evidence_snapshot,
+    load_lifecycle,
+    write_evidence_snapshot,
+)
 from .health import health_summary
 from .high_level import build_high_level_architecture
 from .limits import ResourceGuard, ResourceLimitError, check_output_size
@@ -60,6 +74,30 @@ __all__ = [
     "studio_main",
     "threat_diff_main",
 ]
+
+
+def _report_files(args: Any) -> dict[str, list[Path]]:
+    """Return imported evidence report paths keyed by source for snapshot hashing."""
+    reports: dict[str, list[Path]] = {}
+    pairs = (
+        ("sonarqube", args.sonarqube_report),
+        ("xray", args.xray_report),
+        ("trivy", args.trivy_report),
+        ("cyclonedx", args.sbom),
+        ("zap", args.zap_report),
+        ("nuclei", args.nuclei_report),
+    )
+    for source, value in pairs:
+        if value:
+            reports.setdefault(source, []).append(_normalize_cli_path(value))
+    for value in args.advisory_db:
+        reports.setdefault("advisory", []).append(_normalize_cli_path(value))
+    return reports
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = None) -> int:
@@ -133,6 +171,13 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
             return fail(f"--{option.replace('_', '-')} must be zero or positive")
     if args.scan_timeout < 0:
         return fail("--scan-timeout must be zero or positive")
+    if args.backlog and args.backlog_as_of is None:
+        return fail(
+            "--backlog requires --backlog-as-of YYYY-MM-DD so due dates are deterministic; "
+            "pass the audit reference date"
+        )
+    if args.lifecycle and not _normalize_cli_path(args.lifecycle).is_file():
+        return fail(f"--lifecycle file does not exist or is unreadable: {args.lifecycle}")
     root = _normalize_cli_path(args.dir)
 
     if args.serve:
@@ -585,6 +630,50 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
                             "error": f"{type(exc).__name__}: {redact_secrets(str(exc))[:300]}",
                         }
                     )
+
+        lifecycle = load_lifecycle(args.lifecycle) if args.lifecycle else None
+        snapshot: dict[str, Any] | None = None
+        if args.evidence_snapshot or args.backlog:
+            snapshot = build_evidence_snapshot(
+                graph,
+                report_files=_report_files(args),
+                lifecycle=lifecycle,
+            )
+        if args.evidence_snapshot:
+            assert snapshot is not None
+            snapshot_path = write_evidence_snapshot(snapshot, out / "evidence-snapshots")
+            written.append(snapshot_path)
+        if args.backlog:
+            assert snapshot is not None
+            assert args.backlog_as_of is not None
+            backlog = build_backlog(
+                graph,
+                as_of=args.backlog_as_of,
+                owner=args.backlog_owner,
+                link_base=args.backlog_link_base or args.link_base,
+                lifecycle=lifecycle,
+                reproduce=_security_reproduce_command(args),
+                snapshot_id=snapshot["snapshot_id"],
+            )
+            backlog_path = out / "backlog.json"
+            _write_text(backlog_path, render_backlog_json(backlog))
+            written.append(backlog_path)
+            markdown_path = out / "BACKLOG.md"
+            _write_text(markdown_path, render_backlog_markdown(backlog))
+            written.append(markdown_path)
+            targets = ("jira", "gitlab", "github") if args.backlog == "all" else (args.backlog,)
+            for target in targets:
+                path = out / f"{target}-issues.json"
+                if target == "jira":
+                    text = render_jira_issues(backlog)
+                elif target == "gitlab":
+                    text = render_gitlab_issues(backlog)
+                else:
+                    text = render_github_issues(backlog)
+                _write_text(path, text)
+                written.append(path)
+    except EvidenceSnapshotError as exc:
+        return fail(f"could not preserve evidence snapshot: {exc}")
     except ArtifactEmissionError as exc:
         return fail(f"could not {exc.stage} output: {exc.cause}")
     except (OSError, ImageRenderError) as exc:

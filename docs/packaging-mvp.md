@@ -65,6 +65,8 @@ JSON Schemas (see `schemas/` and `secdiagram schema`):
 | `audit.json` | `audit.schema.json` |
 | `workspace.json` | `workspace.schema.json` |
 | `vex.json` | `vex.schema.json` |
+| `backlog.json` | `backlog.schema.json` |
+| `evidence-snapshots/*.json` | `evidence-snapshot.schema.json` |
 | CLI stdout envelope | `cli-envelope.schema.json` |
 
 A schema change that removes or retypes a field is a **breaking change** and
