@@ -8,8 +8,7 @@ on:
   merge_group:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +22,8 @@ env:
 jobs:
   unit-tests:
     name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -31,7 +32,7 @@ jobs:
         # Windows is required: the project must analyze and run cross-platform,
         # so the suite is enforced on both operating systems.
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -44,14 +45,14 @@ jobs:
         run: |
           python -m pip install "pip==${PIP_VERSION}"
           python -m pip install -e ".[dev]"
-      - name: Run unit tests
-        run: python -m coverage run -m unittest discover -s tests -v
+      - name: Run unit tests including Dart and Flutter regressions
+        run: python -m coverage run --branch -m unittest discover -s tests -v
       - name: Enforce coverage threshold
         shell: bash
         run: python -m coverage report --format=markdown | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Generate coverage XML
         if: matrix.python-version == '3.12'
-        run: python -m coverage xml
+        run: python -m coverage xml --include="secdiagram_core/*,scripts/*"
       - name: Upload coverage report
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -60,8 +61,62 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  sonar-coverage:
+    name: SonarQube Cloud coverage (opt-in)
+    permissions:
+      contents: read
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SONAR_CI_ANALYSIS_ENABLED: ${{ vars.SONAR_CI_ANALYSIS_ENABLED }}
+    steps:
+      - name: Check Sonar configuration
+        id: sonar-config
+        shell: bash
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [[ -n "$SONAR_TOKEN" && "$SONAR_CI_ANALYSIS_ENABLED" == true ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Explain missing Sonar configuration
+        if: steps.sonar-config.outputs.enabled != 'true'
+        run: echo '::notice::Coverage artifacts are available. CI-based Sonar import requires SONAR_TOKEN and SONAR_CI_ANALYSIS_ENABLED=true after Automatic Analysis is disabled. Automatic Analysis is otherwise unchanged.'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.sonar-config.outputs.enabled == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download Python coverage
+        if: steps.sonar-config.outputs.enabled == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-ubuntu-latest
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.sonar-config.outputs.enabled == 'true'
+        with:
+          node-version: "22.21.0"
+      - name: Test Studio requests and generate JavaScript coverage
+        if: steps.sonar-config.outputs.enabled == 'true'
+        run: >-
+          node --experimental-test-coverage
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=lcov --test-reporter-destination=studio-coverage.info
+          --test tests/test_studio_requests.cjs
+      - name: Analyze source and import coverage
+        if: steps.sonar-config.outputs.enabled == 'true'
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          scannerVersion: 8.5.0.16571
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+
   quality:
     name: Lint & type check
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -80,6 +135,8 @@ jobs:
         run: ruff check .
       - name: Mypy type check
         run: mypy
+      - name: Studio JavaScript syntax check
+        run: node --check secdiagram_core/studio_ui/app.js
       - name: Task tooling tests
         run: python -m unittest tests.test_taskctl -v
       - name: Task cache validation
@@ -133,7 +190,7 @@ jobs:
           output: trivy-fs.sarif
           exit-code: "1"
           ignore-unfixed: true
-          skip-dirs: tests/fixtures,.git,.venv
+          skip-dirs: tests/fixtures,.git,.venv,.secdiagram
       - name: Upload Trivy SARIF
         if: always() && hashFiles('trivy-fs.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
@@ -154,7 +211,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
           comment-summary-in-pr: always

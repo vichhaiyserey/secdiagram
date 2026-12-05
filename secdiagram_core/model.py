@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import SCHEMA_VERSION, __version__
+from . import SCHEMA_FEATURES, SCHEMA_VERSION, __version__
 
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 
@@ -182,6 +182,12 @@ class Finding:
     mitigation_status: str = "none"
     evidence_quality: str = ""
     required_actions: list[str] = field(default_factory=list)
+    exploitability: str = ""
+    exploitability_score: float = 0.0
+    assessment: dict[str, Any] = field(default_factory=dict)
+    rule: dict[str, Any] = field(default_factory=dict)
+    provenance: dict[str, Any] = field(default_factory=dict)
+    remediation: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -224,6 +230,18 @@ class Finding:
             out["evidence_quality"] = self.evidence_quality
         if self.required_actions:
             out["required_actions"] = list(self.required_actions)
+        if self.exploitability:
+            out["exploitability"] = self.exploitability
+        if self.exploitability_score > 0:
+            out["exploitability_score"] = round(float(self.exploitability_score), 2)
+        if self.assessment:
+            out["assessment"] = self.assessment
+        if self.rule:
+            out["rule"] = self.rule
+        if self.provenance:
+            out["provenance"] = self.provenance
+        if self.remediation:
+            out["remediation"] = self.remediation
         return out
 
     @classmethod
@@ -253,6 +271,12 @@ class Finding:
             mitigation_status=str(data.get("mitigation_status", "none")),
             evidence_quality=str(data.get("evidence_quality", "")),
             required_actions=[str(action) for action in data.get("required_actions", [])],
+            exploitability=str(data.get("exploitability", "")),
+            exploitability_score=float(data.get("exploitability_score", 0.0)),
+            assessment=dict(data.get("assessment") or {}),
+            rule=dict(data.get("rule") or {}),
+            provenance=dict(data.get("provenance") or {}),
+            remediation=dict(data.get("remediation") or {}),
         )
 
 
@@ -309,7 +333,7 @@ class Graph:
         return None
 
     def sorted_nodes(self) -> list[Node]:
-        return sorted(self.nodes.values(), key=lambda n: (n.feature or "", n.kind, n.qualname, n.path or ""))
+        return sorted(self.nodes.values(), key=lambda n: (n.feature or "", n.kind, n.qualname, n.path or "", n.id))
 
     def sorted_edges(self) -> list[Edge]:
         return sorted(self.edges, key=lambda e: (e.kind, e.src, e.dst, e.resolution))
@@ -345,11 +369,37 @@ class Graph:
                 current.attrs.setdefault(attr_key, value)
         self.edges = sorted(merged.values(), key=lambda e: (e.kind, e.src, e.dst))
 
+    def validation_errors(self) -> list[str]:
+        """Check graph integrity without rejecting older or partial input at load time."""
+        errors = []
+        for key, node in self.nodes.items():
+            if not node.id or node.id != key or not node.kind:
+                errors.append(f"Invalid node identity: {key}")
+        for edge in self.edges:
+            label = f"{edge.kind} {edge.src} -> {edge.dst}"
+            if not edge.kind or edge.src not in self.nodes or edge.dst not in self.nodes:
+                errors.append(f"Invalid edge: {label}")
+            if not 0 <= edge.confidence <= 1:
+                errors.append(f"Invalid edge confidence: {label}")
+        seen: set[str] = set()
+        for finding in self.findings:
+            if not finding.id or finding.id in seen or not finding.category:
+                errors.append(f"Invalid or duplicate finding identity: {finding.id}")
+            seen.add(finding.id)
+            if finding.severity not in SEVERITY_RANK:
+                errors.append(f"Invalid finding severity: {finding.id}")
+            if not 0 <= finding.confidence <= 1:
+                errors.append(f"Invalid finding confidence: {finding.id}")
+            if any(not loc.path or loc.line < 1 or loc.col < 0 for loc in [*finding.evidence, *finding.trace]):
+                errors.append(f"Invalid finding location: {finding.id}")
+        return sorted(errors)
+
     def to_dict(self) -> dict[str, Any]:
         self.dedupe_edges()
         self.findings = self.sorted_findings()
         return {
             "schema_version": SCHEMA_VERSION,
+            "schema_features": list(SCHEMA_FEATURES),
             "meta": {
                 **self.meta,
                 "tool": "secdiagram",
@@ -359,7 +409,7 @@ class Graph:
                 "feature_count": len(self.features),
                 "finding_count": len(self.findings),
             },
-            "features": [feature.to_dict() for feature in sorted(self.features, key=lambda f: f.name)],
+            "features": [feature.to_dict() for feature in sorted(self.features, key=lambda f: (f.name, f.id))],
             "nodes": [node.to_dict() for node in self.sorted_nodes()],
             "edges": [edge.to_dict() for edge in self.sorted_edges()],
             "findings": [finding.to_dict() for finding in self.findings],

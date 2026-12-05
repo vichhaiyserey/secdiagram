@@ -57,6 +57,7 @@ class IacFinding:
 class IacResult:
     nodes: list[Node] = field(default_factory=list)
     findings: list[IacFinding] = field(default_factory=list)
+    dependencies: list[tuple[str, str, Loc]] = field(default_factory=list)
 
 
 def _node(path: str, name: str, kind: str, line: int, attrs: dict) -> Node:
@@ -329,13 +330,28 @@ def _compose(root: Path, path: str) -> IacResult:
         for key_path, services in iter_nodes(doc, ()):
             if key_path != ("services",):
                 continue
+            service_names = {entry.key for entry in services.children if entry.key and not entry.key.startswith("x-")}
             for service in services.children:
                 if service.key is None or service.key.startswith("x-"):
                     continue
                 name = service.key
                 attrs: dict[str, object] = {"type": "compose_service"}
-                result.nodes.append(_node(path, name, "service", service.line, attrs))
-                for item in walk(service):
+                entries = list(walk(service))
+                attrs["body_lines"] = max(item.line for item in entries) - service.line + 1
+                node = _node(path, name, "service", service.line, attrs)
+                result.nodes.append(node)
+                dependencies = service.child("depends_on")
+                if dependencies:
+                    names = [
+                        (entry.key or _scalar(entry.value), entry.line) for entry in dependencies.children
+                    ]
+                    inline_names = (dependencies.value or "").strip()
+                    if inline_names.startswith("[") and inline_names.endswith("]"):
+                        names.extend((_scalar(item), dependencies.line) for item in inline_names[1:-1].split(","))
+                    for target, line in names:
+                        if target in service_names and target != name:
+                            result.dependencies.append((node.id, stable_id("infra", path, target), Loc(path, line)))
+                for item in entries:
                     value = _scalar(item.value)
                     low = value.lower()
                     text_of_item = _node_text(item)
@@ -1128,6 +1144,8 @@ def analyze_iac(graph: Graph, repo: RepoInfo) -> list[Finding]:
     for result in results:
         for node in result.nodes:
             graph.add_node(node)
+        for source, target, evidence in result.dependencies:
+            graph.add_edge(source, target, "depends_on", evidence=[evidence])
         for item in result.findings:
             key = f"{item.rule_id}:{item.path}:{item.line}"
             if key in seen:

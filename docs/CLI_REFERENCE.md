@@ -2,6 +2,13 @@
 
 `secdiagram` provides a deterministic command-line interface for architecture discovery, security analysis, and diagram rendering.
 
+See [runtime prerequisites and evidence coverage](RUNTIME_PREREQUISITES.md) for
+filesystem access, offline operation, and external evidence collection.
+
+Rust `.rs` files and Cargo projects use the same scan, output, filtering and
+offline options as other languages. See [Rust support](RUST_SUPPORT.md) for
+Axum/Actix route patterns, security rules and lexical coverage limits.
+
 ---
 
 ## 1. Synopsis
@@ -17,7 +24,11 @@ secdiagram [-h] [--dir DIR] [--out OUT] [--format FORMAT]
            [--security] [--no-security]
            [--security-report {html,md,both}]
            [--sonarqube-report PATH] [--xray-report PATH]
+           [--zap-report PATH] [--nuclei-report PATH]
            [--advisory-db PATH]
+           [--evidence-snapshot]
+           [--backlog {jira,gitlab,github,all}] [--backlog-as-of YYYY-MM-DD]
+           [--backlog-owner NAME] [--backlog-link-base URL] [--lifecycle FILE]
            [--link-base LINK_BASE]
            [--image [FORMAT]] [--image-format {png,svg,pdf}]
            [--image-provider {auto,local,kroki,mermaid.ink}]
@@ -72,10 +83,18 @@ secdiagram [-h] [--dir DIR] [--out OUT] [--format FORMAT]
 | `--max-file-bytes N` | `2097152` | Maximum bytes per selected file; `0` disables. Individual indexers also retain their own safety limits |
 | `--max-total-bytes N` | `67108864` | Total selected input byte budget; `0` disables. Input budget, not a process RSS cap |
 | `--security / --no-security` | enabled | Toggle SAST security rules and IaC configuration checks |
-| `--security-report {html,md,both}` | `none` | Write a standalone `security-report.html` and/or `SECURITY_REVIEW.md` |
+| `--security-report {html,md,both}` | `none` | Write a standalone `security-report.html` and/or `SECURITY_REVIEW.md`, including the architecture security scorecard, control posture, critical attack paths, design risks, and coverage confidence |
 | `--sonarqube-report PATH` | `none` | Import a SonarQube issues JSON export as security findings |
 | `--xray-report PATH` | `none` | Import JFrog Xray violations JSON as dependency findings |
+| `--zap-report PATH` | `none` | Import an OWASP ZAP Traditional JSON report as runtime findings and endpoint evidence. Reports are correlated with static routes; no scanner process or network target is used |
+| `--nuclei-report PATH` | `none` | Import Nuclei JSONL/JSON output as runtime findings and endpoint evidence. HTTP observations annotate matched endpoint nodes and `graph.meta.runtime_analysis` |
 | `--advisory-db PATH` | `none` | Validate imported CVEs against a local CISA KEV/NVD/OSV JSON file or directory (repeatable) |
+| `--evidence-snapshot` | `false` | Write an immutable, content-addressed canonical evidence snapshot to `<out>/evidence-snapshots/<snapshot_id>.json`, including SHA-256 hashes of imported reports |
+| `--backlog {jira,gitlab,github,all}` | `none` | Export a remediation backlog (`backlog.json`, `BACKLOG.md`) plus import-ready tracker payloads. Requires `--backlog-as-of` |
+| `--backlog-as-of YYYY-MM-DD` | `none` | Reference date for deterministic priority due dates (P0 +3d, P1 +7d, P2 +30d, P3 +90d) |
+| `--backlog-owner NAME` | `unassigned` | Default owner when the finding or lifecycle file does not name one |
+| `--backlog-link-base URL` | `--link-base` | Base URL for clickable source evidence links in backlog items |
+| `--lifecycle FILE` | `none` | JSON overrides keyed by finding id, dedupe key, correlation key, or CVE: owner, due date, ticket, fix commit, verification result, acceptance, and status |
 | `--min-confidence SCORE` | `0.5` | Drop call/inheritance edges below this confidence (`0.0`-`1.0`) |
 | `--min-finding-confidence SCORE` | `0.0` | Drop security findings below this confidence (`0.0`-`1.0`) |
 | `--fail-on SEVERITY` | `none` | Return exit code `2` if findings meet or exceed severity threshold: `critical`, `high`, `medium`, `low`, `info`, `block` (policy block decisions; implies `--policy strict`), `none` |
@@ -198,10 +217,80 @@ secdiagram --dir . --policy shadow --format sarif,json
 secdiagram --dir . --policy strict --format sarif,json
 ```
 
+### Review credential candidates and suppress reviewed findings
+
+The architecture report groups generic credential assignments under
+**Credential assignments to review**. JSON and SARIF carry the triage tier and
+its explanation. Provider-format matches can rank higher, and their current
+validity remains unknown. In Studio, **False positive** records a local decision
+and moves the finding out of the active queue while the recorded evidence matches.
+
+For CI, generate a draft with `secdiagram --dir . --offline --create-baseline
+--baseline security.baseline.json`. Keep only reviewed entries and fill in the
+reason, owner, approver, ticket, and expiry. Pass the reviewed file explicitly to
+the scan using `--baseline security.baseline.json`. The draft initially lists
+current findings, so review its contents before enabling it in CI.
+
 ### External Scanner Ingestion with CycloneDX VEX Export
 ```bash
 secdiagram --dir . --sonarqube-report sonar.json --xray-report xray.json --format vex
 ```
+
+### Runtime DAST Evidence Correlation
+```bash
+# Import ZAP and Nuclei output; runtime requests are matched to static endpoints
+secdiagram --dir . --zap-report zap.json --nuclei-report nuclei.jsonl \
+  --security-report both --format json,sarif
+```
+
+Runtime-confirmed critical/high findings carry `runtimeConfirmed` in SARIF and can satisfy the strict policy reachability gate; endpoints observed at runtime are annotated in `graph.json` under `runtime_observed` and summarized in `meta.runtime_analysis`.
+
+### Evidence Snapshots and Remediation Backlog
+
+```bash
+secdiagram --dir . --offline \
+  --sonarqube-report sonar.json --trivy-report trivy.json --sbom sbom.cdx.json \
+  --zap-report zap.json --nuclei-report nuclei.jsonl \
+  --evidence-snapshot --backlog all --backlog-as-of 2026-01-01 \
+  --backlog-owner security-team \
+  --link-base https://github.com/org/repo/blob/main \
+  --lifecycle lifecycle.json
+```
+
+Every scanner input is normalized into one canonical finding record with a stable
+`dedupe_key` and a cross-source `correlation_key`. The evidence state is explicit:
+`unverified`, `static_corroborated`, `runtime_observed`, `advisory_corroborated`,
+`accepted`, `fixed`, or `retest_required`. Lifecycle stages (`discovered`,
+`correlated`, `verified`, `risk_ranked`, `assigned`, `remediated`, `retested`,
+`closed`) show how far each item has progressed.
+
+`--evidence-snapshot` writes `evidence-snapshots/<snapshot_id>.json`. The snapshot
+id is derived from the repository commit, configuration hash, canonical findings,
+and report SHA-256 hashes, so re-running the same inputs reproduces the same file.
+Snapshots are write-once: a changed payload with an existing id is rejected.
+
+`--backlog` writes `backlog.json`, `BACKLOG.md`, and the selected tracker payloads
+(`jira-issues.json`, `gitlab-issues.json`, `github-issues.json`). No tracker API is
+called; the JSON files are import-ready offline. Due dates require an explicit
+`--backlog-as-of` reference date so output stays byte-for-byte deterministic.
+`--lifecycle` is optional and accepts either a flat object or a
+`{"version": 1, "findings": {...}}` wrapper. Example:
+
+```json
+{
+  "finding-1": {
+    "owner": "alice",
+    "ticket": {"id": "SEC-42", "url": "https://tracker/SEC-42", "provider": "jira"},
+    "fix_commit": "cafebabe",
+    "verification_result": "passed",
+    "retested_at": "2026-02-01"
+  },
+  "CVE-2026-0001": {"acceptance_reason": "Mitigated by WAF", "acceptance_expires": "2026-06-30"}
+}
+```
+
+The backlog is a trace, not a replacement for the scanners: an item still cites
+the original source, rule id, location, sink, risk decision, and evidence links.
 
 ### Scale-Optimized Monorepo Analysis with Shared Cache
 ```bash
@@ -265,3 +354,5 @@ secdiagram studio serve   [--dir DIR] [server flags...]
 ```
 
 Installs a user-level Studio home with a private virtual environment, portable launchers, and the `secdiagram-diagramming` agent skill. `serve` forwards to `secdiagram serve` and exposes the Studio at `/studio`. The default home is `~/.secdiagram/studio`; set `SECDIAGRAM_STUDIO_HOME` to override it. Installer writes are CLI-only. See [Agentic Studio](STUDIO.md).
+
+See [Dependency risk correlation](DEPENDENCY_RISK_CORRELATION.md) for offline Pub inventory, --trivy-report and --sbom.

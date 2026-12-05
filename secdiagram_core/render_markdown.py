@@ -6,14 +6,25 @@ from collections import defaultdict, deque
 from typing import Any
 
 from . import __version__
+from .dependency_remediation import dependency_details
 from .features import feature_for_path
-from .model import Edge, Graph, Node
+from .model import Edge, Finding, Graph, Node
 from .risk import risk_sort_key
 from .taint_flows import build_taint_flows, render_taint_mermaid
 
 
 def _esc(text: Any) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def _dependency_cell(value: Any) -> str:
+    # Treat imported scanner fields as literal text in Markdown renderers.
+    entities = str.maketrans({char: f"&#{ord(char)};" for char in "<>&[]`*!"})
+    return _esc(str(value or "-").translate(entities))
+
+
+def _finding_text(finding: Finding, value: str) -> str:
+    return _dependency_cell(value) if finding.source in {"trivy", "cyclonedx"} else _esc(value)
 
 
 def _ref(node: Node) -> str:
@@ -78,7 +89,8 @@ def _flows(graph: Graph, endpoints: list[Node], node_by_id: dict[str, Node], lim
 
 
 _POLYGLOT_LABELS = (
-    ("csharp", "C#"), ("javascript", "JavaScript"), ("typescript", "TypeScript"), ("php", "PHP"), ("go", "Go"),
+    ("csharp", "C#"), ("dart", "Dart / Flutter"), ("javascript", "JavaScript"), ("typescript", "TypeScript"),
+    ("php", "PHP"), ("go", "Go"), ("rust", "Rust"),
 )
 
 
@@ -94,6 +106,7 @@ def _fix_first_section(graph: Graph, limit: int = 10) -> list[str]:
     ranked = [
         finding for finding in sorted(graph.findings, key=risk_sort_key)
         if not finding.baseline and finding.metadata.get("risk")
+        and (finding.metadata.get("credential_triage") or {}).get("tier") not in {"needs_review", "informational"}
     ]
     if not ranked:
         return []
@@ -105,14 +118,28 @@ def _fix_first_section(graph: Graph, limit: int = 10) -> list[str]:
         "P0 >= 8 fix now, P1 >= 6, P2 >= 4."
     )
     out.append("")
-    out.append("| Priority | Score | Finding | Exposure | Evidence | Location |")
-    out.append("|---|---|---|---|---|---|")
+    out.append("| Priority | Score | Finding | Exposure | Evidence | Location | Application context |")
+    out.append("|---|---|---|---|---|---|---|")
+    application = graph.meta.get("application") or {}
+    routes = {route["id"]: route for route in application.get("apis", [])}
+    assets = {asset["id"]: asset["name"] for asset in application.get("assets", [])}
     for finding in ranked[:limit]:
         risk = finding.metadata["risk"]
         ref = f"`{finding.evidence[0].ref}`" if finding.evidence else "-"
+        context = finding.metadata.get("application_context") or {}
+        labels = [
+            f"{routes[key]['method']} {routes[key]['path']} ({routes[key]['authentication']} auth)"
+            for key in context.get("api_ids", []) if key in routes
+        ]
+        labels.extend(assets[key] for key in context.get("asset_ids", []) if key in assets)
+        owner = graph.nodes.get(context.get("owner_id") or "")
+        if not labels and owner:
+            labels.append(owner.qualname)
+        if credential := finding.metadata.get("credential_triage"):
+            labels.append(credential["reason"])
         row = (
-            f"| **{risk['priority']}** | {risk['score']} | {_esc(finding.title)} ({_esc(finding.cwe or finding.category)}) | "
-            f"{_esc(risk['exposure'])} | {_esc(risk['evidence'])} | {ref} |"
+            f"| **{risk['priority']}** | {risk['score']} | {_finding_text(finding, finding.title)} ({_esc(finding.cwe or finding.category)}) | "
+            f"{_esc(risk['exposure'])} | {_esc(risk['evidence'])} | {ref} | {_esc(', '.join(labels) or '-')} |"
         )
         out.append(row.encode("ascii", "replace").decode("ascii"))
     out.append("")
@@ -144,7 +171,7 @@ def _attack_paths_section(graph: Graph, limit: int = 10) -> list[str]:
             label = f"{routes[0].get('method', '').upper()} {routes[0].get('path', '')}" if routes else node.name
             hops.append(f"`{_esc(label)}`")
         sink = finding.evidence[0].ref if finding.evidence else flow.hops[-1].loc.ref
-        hops.append(f"**{_esc(finding.title)}** ({_esc(finding.cwe or finding.category)}) at `{_esc(sink)}`")
+        hops.append(f"**{_finding_text(finding, finding.title)}** ({_esc(finding.cwe or finding.category)}) at `{_esc(sink)}`")
         risk = finding.metadata.get("risk") or {}
         label = f"{risk['priority']} {risk['score']}" if "priority" in risk else finding.severity
         line = f"{number}. **{_esc(label)}** - " + " -> ".join(hops)
@@ -183,7 +210,7 @@ def _policy_section(graph: Graph, policy: dict[str, Any]) -> list[str]:
                 continue
             actions = "; ".join(finding.required_actions) if finding.required_actions else "-"
             out.append(
-                f"| {_esc(finding.title)} | {_esc(finding.policy_reason)} | {finding.confidence_score} | "
+                f"| {_finding_text(finding, finding.title)} | {_esc(finding.policy_reason)} | {finding.confidence_score} | "
                 f"{_esc(finding.reachability)} | {_esc(finding.exposure)} | {_esc(actions)} |"
             )
         out.append("")
@@ -366,6 +393,20 @@ def render_markdown(
         lines.append("")
 
     lines.extend(_fix_first_section(graph))
+    credential_candidates = [
+        finding for finding in graph.sorted_findings() if not finding.baseline
+        and (finding.metadata.get("credential_triage") or {}).get("tier") == "needs_review"
+    ]
+    if credential_candidates:
+        lines.extend([
+            "## Credential assignments to review", "",
+            f"{len(credential_candidates)} candidate(s). Check whether each literal is used as a credential. "
+            "Record false positives in Studio or review the finding IDs for a governed CI baseline.", "",
+        ])
+        for finding in credential_candidates[:10]:
+            ref = _esc(finding.evidence[0].ref) if finding.evidence else "location unavailable"
+            lines.append(f"- {_finding_text(finding, finding.title)} at `{ref}`. Finding `{finding.id}`.")
+        lines.append("")
 
     policy = meta.get("policy") or {}
     if graph.findings:
@@ -387,6 +428,23 @@ def render_markdown(
                 "Tainted findings rise to critical; risky patterns without taint remain review items."
             )
             lines.append("")
+            dependency_rows = [details for finding in new_findings if (details := dependency_details(finding))]
+            if dependency_rows:
+                lines.extend([
+                    "### Dependency remediation", "",
+                    "| Advisory | Package | Reported | Resolved | Fix | Evidence | Reachability | Disposition | Action |",
+                    "|---|---|---|---|---|---|---|---|---|",
+                ])
+                for row in dependency_rows:
+                    evidence = ", ".join(filter(None, [
+                        row["target"], row["report"], *row["locations"], *row["dependency_path"],
+                    ]))
+                    values = [
+                        row["advisory"], row["package"], row["reported_version"], row["resolved_version"],
+                        row["fixed_version"] or ", ".join(row["fixed_versions"]), evidence, row["reachability"], row["disposition"], row["recommendation"],
+                    ]
+                    lines.append("| " + " | ".join(_dependency_cell(value) for value in values) + " |")
+                lines.append("")
             if policy_active:
                 lines.append("| Severity | Enforcement | Confidence | Exposure | Category | CWE | Evidence | Taint path | Finding | Recommendation |")
                 lines.append("|---|---|---|---|---|---|---|---|---|---|")
@@ -397,7 +455,7 @@ def render_markdown(
                         f"| **{_esc(finding.severity)}** | {_esc(finding.enforcement)} | "
                         f"{finding.confidence_score or finding.confidence} | {_esc(finding.exposure or '-')} | "
                         f"{_esc(finding.category)} | {_esc(finding.cwe or '-')} | {ref} | {trace} | "
-                        f"{_esc(finding.title)} | {_esc(finding.recommendation)} |"
+                        f"{_finding_text(finding, finding.title)} | {_finding_text(finding, finding.recommendation)} |"
                     )
             else:
                 lines.append("| Severity | Category | CWE | Evidence | Taint path | Finding | Recommendation |")
@@ -407,8 +465,8 @@ def render_markdown(
                     trace = " -> ".join(f"`{_esc(loc.ref)}`" for loc in finding.trace) if finding.trace else "-"
                     lines.append(
                         f"| **{_esc(finding.severity)}** | {_esc(finding.category)} | "
-                        f"{_esc(finding.cwe or '-')} | {ref} | {trace} | {_esc(finding.title)} | "
-                        f"{_esc(finding.recommendation)} |"
+                        f"{_esc(finding.cwe or '-')} | {ref} | {trace} | {_finding_text(finding, finding.title)} | "
+                        f"{_finding_text(finding, finding.recommendation)} |"
                     )
             lines.append("")
         if policy_active:
@@ -429,10 +487,18 @@ def render_markdown(
     unsupported = meta.get("unsupported_security_languages") or []
     if unsupported:
         lines.append(
-            "- Security rules cover Python, Java, C#, JavaScript/TypeScript, PHP and Go; no checks were run for: "
+            "- Built-in source security rules are unavailable for "
             + ", ".join(f"`{_esc(name)}`" for name in unsupported)
             + "."
         )
+    by_language = (analysis.get("coverage") or {}).get("by_language") or {}
+    if by_language:
+        coverage = ", ".join(
+            f"{_esc(language)} {row['indexed']}/{row['discovered']}"
+            + (f" ({len(row['partial'])} partial)" if row["partial"] else "")
+            for language, row in sorted(by_language.items())
+        )
+        lines.append(f"- Indexed source files by language: {coverage}.")
     if meta.get("config_hash"):
         lines.append(
             f"- Configuration fingerprint: `{meta['config_hash']}`; commit: "

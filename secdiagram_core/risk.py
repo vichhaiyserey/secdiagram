@@ -16,7 +16,8 @@ finding gets a 0-10 score:
   point (0.4).
 * **evidence** - a proven source-to-sink flow (1.0), a credential committed to
   source (0.95), an unsafe configuration (0.9, impact scaled by the rule's
-  severity), a dynamically built query/command without proven input (0.5).
+  severity), a partial flow (0.7), a dynamically built query/command without
+  proven input (0.5).
 * **confidence** - the rule's own precision.
 * **exploit_intel** - x1.2 when a matched advisory is in CISA KEV.
 
@@ -27,9 +28,13 @@ Scores map to priorities: **P0** >= 8.0 (fix now), **P1** >= 6.0, **P2** >= 4.0,
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from .application_context import annotate_application_context
+from .assessment import canonical_exposure, canonical_reachability, is_public_client_identifier
+from .credentials import credential_evidence
+from .exploitability import assess_graph
 from .model import Finding, Graph, Node
 from .taint_flows import TaintFlow, build_taint_flows
 
@@ -64,7 +69,18 @@ IMPACT: dict[str, float] = {
     "misconfig": 4.0,
 }
 SEVERITY_IMPACT = {"critical": 9.0, "high": 7.0, "medium": 5.0, "low": 3.0, "info": 1.0}
-EXPOSURE = {"public": 1.0, "unknown": 0.9, "authenticated": 0.65, "local": 0.45, "internal": 0.4}
+EXPOSURE = {
+    "public": 1.0,
+    "privileged": 0.65,
+    "sensitive_data": 0.9,
+    "internal_high_impact": 0.5,
+    "isolated": 0.4,
+    "unknown": 0.9,
+    # Legacy aliases retained for callers that still pass the older taxonomy.
+    "authenticated": 0.65,
+    "local": 0.45,
+    "internal": 0.4,
+}
 CONFIG_CATEGORIES = frozenset(
     {"jwt", "cors", "csrf", "cookie", "xxe", "randomness", "misconfig", "tls", "crypto", "container", "cloud",
      "ci", "supply-chain", "supply_chain", "secret", "auth"}
@@ -82,9 +98,11 @@ class RiskScore:
     priority: str
     impact: float
     exposure: str
+    reachability: str
     evidence: str
     entry: str | None
     known_exploited: bool
+    factors: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,9 +110,11 @@ class RiskScore:
             "priority": self.priority,
             "impact": self.impact,
             "exposure": self.exposure,
+            "reachability": self.reachability,
             "evidence": self.evidence,
             "entry": self.entry,
             "known_exploited": self.known_exploited,
+            "factors": self.factors,
         }
 
 
@@ -130,57 +150,82 @@ def _known_exploited(finding: Finding) -> bool:
 def score_finding(graph: Graph, finding: Finding, flow: TaintFlow | None) -> RiskScore:
     impact = IMPACT.get(finding.category, SEVERITY_IMPACT.get(finding.severity, 5.0))
     entry: str | None = None
-    if flow is not None and flow.node_path:
-        entry = flow.node_path[0]
-        exposure = endpoint_exposure(graph.nodes.get(entry))
+    exposure = canonical_exposure(graph, finding, flow)
+    reachability = canonical_reachability(graph, finding, flow)
+    if finding.source in {"trivy", "cyclonedx"}:
+        evidence, evidence_factor = {
+            "reachable": ("package-call-path", 0.85),
+            "potentially_reachable": ("package-import", 0.55),
+        }.get(finding.reachability, ("inventory-only", 0.25))
+        impact = SEVERITY_IMPACT.get(finding.severity, 5.0)
+        if finding.metadata.get("fixed_in_inventory"):
+            evidence, evidence_factor = "resolved-fix", 0.0
+    elif flow is not None and flow.has_source_and_sink:
+        entry = flow.hops[0].node_id
         evidence = "proven-flow"
         evidence_factor = 1.0
-    else:
-        node = graph.nodes.get(finding.node_id or "")
-        node_exposure = endpoint_exposure(node)
-        if finding.category == "secret":
-            # A credential in source is definitive: anyone with the repo or image has it.
+    elif is_public_client_identifier(finding):
+        exposure = "unknown"
+        evidence, evidence_factor = "public-client-identifier", 0.2
+        impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
+    elif finding.metadata.get("runtime_confirmed") and exposure not in {"isolated", "unknown"}:
+        # A DAST scanner reached this endpoint at runtime, so risk ranking
+        # must not treat an unknown exposure as merely theoretical.
+        evidence, evidence_factor = "runtime-observed", 1.0
+    elif finding.category == "secret":
+        evidence, evidence_factor = (
+            ("credential-in-source", 0.95) if credential_evidence(finding)["tier"] == "fix_first"
+            else ("credential-like-assignment", 0.40)
+        )
+        impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
+    elif finding.category in CONFIG_CATEGORIES:
+        # Application-wide configuration: reachable wherever the app is.
+        if exposure not in {"public", "privileged", "sensitive_data"}:
             exposure = "unknown"
-            evidence, evidence_factor = "credential-in-source", 0.95
-            impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
-        elif finding.category in CONFIG_CATEGORIES:
-            # Application-wide configuration: reachable wherever the app is.
-            exposure = node_exposure if node_exposure in ("public", "authenticated") else "unknown"
-            evidence, evidence_factor = "unsafe-configuration", 0.9
-            impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
-        elif finding.metadata.get("tainted") or finding.trace:
-            exposure = node_exposure
-            evidence, evidence_factor = "proven-flow", 1.0
-        elif finding.category in INJECTION_CATEGORIES:
-            exposure = node_exposure
-            evidence, evidence_factor = "dynamic-construction", 0.5
-        else:
-            exposure = node_exposure if node_exposure != "internal" else "unknown"
-            evidence, evidence_factor = "pattern", 0.7
-            impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
+        evidence, evidence_factor = "unsafe-configuration", 0.9
+        impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
+    elif finding.metadata.get("tainted") or finding.trace or flow is not None:
+        evidence, evidence_factor = "partial-flow", 0.7
+    elif finding.category in INJECTION_CATEGORIES:
+        evidence, evidence_factor = "dynamic-construction", 0.5
+    else:
+        evidence, evidence_factor = "pattern", 0.7
+        impact *= SEVERITY_SCALE.get(finding.severity, 0.8)
     known_exploited = _known_exploited(finding)
     confidence = 0.7 + 0.3 * max(0.0, min(1.0, float(finding.confidence)))
-    raw = impact * EXPOSURE[exposure] * evidence_factor * confidence * (1.2 if known_exploited else 1.0)
+    exposure_factor = EXPOSURE.get(exposure, 0.9)
+    advisory_factor = 1.2 if known_exploited else 1.0
+    floor = 8.0 if known_exploited and finding.source not in {"trivy", "cyclonedx"} else 0.0
+    raw = impact * exposure_factor * evidence_factor * confidence * advisory_factor
     score = round(min(10.0, raw), 1)
-    if known_exploited:
-        score = max(score, 8.0)
+    score = max(score, floor)
     return RiskScore(
         score=score,
         priority=_priority(score),
         impact=round(impact, 2),
         exposure=exposure,
+        reachability=reachability,
         evidence=evidence,
         entry=entry,
         known_exploited=known_exploited,
+        factors={
+            "exposure": exposure_factor, "evidence": evidence_factor,
+            "confidence": round(confidence, 4), "exploit_intel": advisory_factor, "floor": floor,
+        },
     )
 
 
 def score_findings(graph: Graph, flows: list[TaintFlow] | None = None) -> list[tuple[Finding, RiskScore]]:
     """Attach ``metadata["risk"]`` to every finding; return them ranked (highest first)."""
-    flows = build_taint_flows(graph) if flows is None else flows
+    flows = build_taint_flows(graph, deduplicate=False) if flows is None else flows
+    annotate_application_context(graph, flows)
     flow_by_finding = {flow.finding.id: flow for flow in flows}
     ranked: list[tuple[Finding, RiskScore]] = []
     for finding in graph.sorted_findings():
+        if credential := credential_evidence(finding):
+            finding.metadata["credential_triage"] = credential
+            if credential["tier"] == "needs_review" and finding.source == "secdiagram" and finding.severity == "high":
+                finding.severity = "medium"
         risk = score_finding(graph, finding, flow_by_finding.get(finding.id))
         finding.metadata["risk"] = risk.to_dict()
         ranked.append((finding, risk))
@@ -191,10 +236,11 @@ def score_findings(graph: Graph, flows: list[TaintFlow] | None = None) -> list[t
         "by_priority": {label: sum(1 for r in active if r.priority == label) for label in ("P0", "P1", "P2", "P3")},
         "by_exposure": {
             label: sum(1 for r in active if r.exposure == label)
-            for label in ("public", "unknown", "authenticated", "local", "internal")
+            for label in ("public", "privileged", "sensitive_data", "internal_high_impact", "isolated", "unknown")
         },
         "top": [finding.id for finding, _ in ranked if not finding.baseline][:10],
     }
+    assess_graph(graph, flows)
     return ranked
 
 

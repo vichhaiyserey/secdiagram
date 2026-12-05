@@ -1,0 +1,326 @@
+{
+  "$id": "https://secdiagram.com/schemas/graph.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "edges": {
+      "items": {
+        "properties": {
+          "attrs": {
+            "type": "object"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "dst": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "src": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "src",
+          "dst",
+          "kind",
+          "confidence",
+          "resolution",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "features": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "findings": {
+      "items": {
+        "properties": {
+          "assessment": {
+            "type": "object"
+          },
+          "baseline": {
+            "type": "boolean"
+          },
+          "category": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "confidence_score": {
+            "type": "number"
+          },
+          "cwe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dependency": {
+            "type": "object"
+          },
+          "enforcement": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "evidence_quality": {
+            "type": "string"
+          },
+          "exploitability": {
+            "type": "string"
+          },
+          "exploitability_score": {
+            "type": "number"
+          },
+          "exposure": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "mitigation_status": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "policy_reason": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "object"
+          },
+          "reachability": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "object"
+          },
+          "required_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "risk_score": {
+            "type": "number"
+          },
+          "rule": {
+            "type": "object"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trace": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "severity",
+          "title",
+          "message",
+          "confidence",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "type": "object"
+    },
+    "nodes": {
+      "items": {
+        "properties": {
+          "attrs": {
+            "type": "object"
+          },
+          "doc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "feature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qualname": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "qualname"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "schema_features": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "edges",
+    "features",
+    "findings",
+    "meta",
+    "nodes",
+    "schema_version"
+  ],
+  "title": "secdiagram graph.json",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

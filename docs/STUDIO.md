@@ -5,6 +5,9 @@ browser workspace for architecture and security reviews. It follows the deployme
 Unsloth Studio -- a per-user home, a private virtual environment, and local launch scripts --
 while preserving secdiagram's core guarantee: **the runtime is Python standard library only**.
 
+See [runtime prerequisites and evidence coverage](RUNTIME_PREREQUISITES.md) for
+permissions, local rendering, model access, and the scope of Studio scans.
+
 The Studio UI is a dependency-free HTML/CSS/JavaScript single-page app. It is served by the
 existing hardened platform server, so there is no FastAPI, React, npm runtime, or CDN request
 in the analysis path.
@@ -32,6 +35,12 @@ secdiagram studio uninstall --keep-venv
 home and records every managed file with its size and SHA-256 in `manifest.json`. It never
 edits the analyzed repository. Uninstall skips paths that escape the home directory or that
 were not recorded in the manifest.
+
+Private environments use `venv --without-pip`: Studio and the generated launchers
+need only Python's standard library and the existing secdiagram package. Creating
+the environment does not bootstrap package managers or download dependencies.
+This also works in the minimal container, which removes build-only pip and
+ensurepip after installation.
 
 Installed layout:
 
@@ -78,11 +87,11 @@ rejects installer writes with `403 Forbidden`.
 
 | Panel | Purpose |
 | :--- | :--- |
-| **Overview** | Repository name, languages, node/edge/component counts, risk-ranked findings, and artifact status. |
-| **Diagram** | Render architecture, high-level C4, overview, or attack-path diagrams. Rename or hide nodes, choose direction/theme, and export Mermaid or a local image. |
-| **SDLC** | Drive the five phases, attach evidence, block/unblock, and preview the next agent handoff. |
+| **Overview** | Repository summary, node/edge/finding counts, severity profile, pipeline status, artifact names, and quick actions. |
+| **Diagram** | Render architecture, high-level C4, overview, or attack-path diagrams. Rename or hide nodes, choose direction/theme, inspect Mermaid source, and render a local SVG. Node loading is bounded and searchable. |
+| **SDLC** | Drive the five phases with separate evidence and note fields, block/unblock, save notes/evidence, and preview the next agent handoff. |
 | **AI Review** | Request an evidence-grounded narrative from local Ollama or an OpenAI-compatible endpoint with an explicit provider, model, template, and base URL. |
-| **Installer** | Read-only view of the user-level Studio home, skill, launcher, and virtualenv status. |
+| **Installer** | Read-only view of the user-level Studio home, package/source mode, skill, launcher, and virtualenv status. |
 
 Edits are stored separately from the analysis:
 
@@ -93,7 +102,62 @@ Edits are stored separately from the analysis:
 The source graph is never mutated. Re-running the analysis and re-applying the overrides
 produces the same edited graph.
 
+The component editor loads nodes lazily when the Diagram tab opens. `/api/v1/studio/nodes`
+supports `limit`, `offset`, and `q`, returns `total`, and the UI displays when results are
+truncated. Filters are debounced and sent to the server. Unsaved diagram edits and SDLC note/
+evidence drafts survive tab switches and rescans in the same browser session, prompt before a
+reset or page unload, and stale rendered previews are cleared when diagram options change.
+
+Installer launchers default to the repository recorded during `studio install`. Source
+checkouts use the checkout on `PYTHONPATH`; pip-installed packages point `PYTHONPATH` at the
+installed package parent instead. Pass `--user`/`--password` to `studio serve`, or set
+`SECDIAGRAM_AUTH_USER` and `SECDIAGRAM_AUTH_PASS`.
+
 ---
+
+### Finding investigations
+
+Studio opens in **Investigate**. Filter the queue by title, severity, or status. Select
+a finding to review the source references, affected routes and assets, recorded
+data flow, and the suggested playbook for its evidence type.
+
+The architecture canvas focuses on components related to the selected finding.
+Select a diagram component to filter the queue, or choose **Overview** to clear
+the component filter. The SVG uses four lanes and reports omitted components,
+shortened labels, and crossing edge pairs. Full labels and source locations are
+available in node and relationship tooltips. **Download SVG** exports the current
+view. The **Diagram** tab still provides the existing Mermaid views and exports.
+
+1. Start the investigation with a note describing what you will verify.
+2. Add evidence-backed notes as you review the finding. Select citations and
+   explain your reasoning before confirming it or marking it as a false positive.
+3. For a confirmed finding, record remediation verification before marking it
+   resolved, or document the reason for accepting the risk.
+4. Download the Markdown handoff for review or the JSON assessment for tooling.
+   Both report the recorded decisions and flag cases whose scan evidence changed
+   or disappeared.
+
+For a false positive, select the cited location, choose **False positive**,
+explain the decision, and save. A saved disposition hides that finding from
+**Active findings** while its recorded evidence matches. **Dismissed and
+historical** shows previous decisions. Choose **Investigating** to reopen a
+case. Changed evidence returns to the active queue for review.
+
+Studio decisions apply to the repository’s investigation queue. For CI
+suppression, review the finding fingerprint in a governed
+[`--baseline` file](CLI_REFERENCE.md) and record an owner, reason, approval,
+and expiry. Keep eligible findings visible in audit output.
+
+Decisions are stored in `.secdiagram/studio/investigations.json` under the served
+repository, including attribution, timestamps, and selected citations. A stale
+save requires reloading the finding. A missing finding remains visible in the
+queue as a historical case. Read-only Studio sessions can inspect and export cases.
+
+**Draft with local Ollama** sends the selected finding's redacted title,
+recommendation, and up to five source references to Ollama on loopback. Studio
+checks the returned citation references against that evidence. Review the
+draft's claims before using them in a decision note. Draft generation is optional
+and requires a running local Ollama model.
 
 ## 4. SDLC Phase Handoff
 
@@ -141,7 +205,9 @@ Narratives are optional: the Studio remains fully useful offline with static ana
 - State-changing POSTs reject cross-origin `Origin` values.
 - Request bodies are bounded; installer writes are unavailable over HTTP.
 - Overrides are capped at 1 MiB and 5,000 entries, with strict schema validation.
-- Diagram text is sent with the server's standard security headers and no remote assets.
+- Studio HTML/assets use a strict route-specific CSP: no inline scripts, no CDN scripts, and
+  `img-src 'self' data: blob:` for the local SVG preview. The classic report keeps the broader
+  CSP it needs for its inline Mermaid bootstrap.
 - Image rendering uses local `mmdc`; if it is missing the endpoint returns `503` instead of
   silently calling a remote service.
 - The analyzed repository is parsed statically. No repository code is imported or executed.
@@ -175,12 +241,14 @@ certification is implied. Validate changes with the assistive technology you sup
 
 ```bash
 python -m unittest tests.test_agentic tests.test_diagram_edit \
-  tests.test_studio_installer tests.test_studio_server \
+  tests.test_studio_installer tests.test_studio_server tests.test_server \
   tests.test_studio_ui_accessibility -v
 node --check secdiagram_core/studio_ui/app.js
 ```
 
-The tests cover phase gates, deterministic state/handoff files, override validation and
-non-mutation, installer containment and idempotency, Studio asset serving, read-only mode,
-origin rejection, SSRF rejection, the complete phase flow through the REST API, and the
-Studio's landmark, tab, labelling, live-region, focus, and reduced-motion hooks.
+CI runs the same JavaScript syntax check. The tests cover phase gates, deterministic
+state/handoff files, override validation and non-mutation, hidden-node editing, installer
+containment/idempotency/package mode, bounded and filtered node loading, concurrent bootstrap
+analysis, strict Studio CSP, Studio asset serving, read-only mode, origin rejection, SSRF
+rejection, the complete phase flow through the REST API, and the Studio's landmark, tab,
+labelling, live-region, focus, and reduced-motion hooks.

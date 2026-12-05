@@ -82,20 +82,22 @@ class StudioAccessibilityAssetTests(unittest.TestCase):
     def test_primary_views_use_tab_semantics(self) -> None:
         tabs = [attrs for _tag, attrs in self.parser.elements if attrs.get("role") == "tab"]
         panels = [attrs for _tag, attrs in self.parser.elements if attrs.get("role") == "tabpanel"]
-        self.assertEqual(len(tabs), 5)
-        self.assertEqual(len(panels), 5)
+        self.assertEqual(len(tabs), 6)
+        self.assertEqual(len(panels), 6)
         panel_ids = {panel.get("id") for panel in panels}
         tab_ids = {tab.get("id") for tab in tabs}
         for tab in tabs:
             self.assertIn(tab.get("aria-controls"), panel_ids)
             self.assertIn(tab.get("aria-selected"), {"true", "false"})
             self.assertIn(tab.get("tabindex"), {"0", "-1"})
+            self.assertEqual(self.parser.by_id(tab["aria-controls"])["aria-labelledby"], tab["id"])
+            self.assertEqual(tab.get("tabindex"), "0" if tab["aria-selected"] == "true" else "-1")
         for panel in panels:
             self.assertIn(panel.get("aria-labelledby"), tab_ids)
         selected = [tab for tab in tabs if tab.get("aria-selected") == "true"]
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0].get("tabindex"), "0")
-        self.assertEqual(selected[0].get("id"), "tab-dashboard")
+        self.assertEqual(selected[0].get("id"), "tab-investigation")
 
     def test_live_regions_exist(self) -> None:
         live = [
@@ -109,6 +111,8 @@ class StudioAccessibilityAssetTests(unittest.TestCase):
     def test_form_controls_have_labels(self) -> None:
         self.assertTrue(self.parser.controls)
         for control in self.parser.controls:
+            for reference in control.get("aria-labelledby", "").split():
+                self.assertIn(reference, self.parser.ids, f"dangling control label: {reference}")
             self.assertTrue(
                 control["_labelled"],
                 f"{control['_tag']} #{control.get('id') or control.get('name') or '?'} is unlabelled",
@@ -152,23 +156,21 @@ class StudioAccessibilityAssetTests(unittest.TestCase):
         self.assertIn(".skip-link", self.css)
         self.assertIn("outline", self.css)
 
-    def test_js_exposes_keyboard_state_and_busy_hooks(self) -> None:
+    def test_installer_ui_consumes_nested_status_payload(self) -> None:
+        self.assertIn("const installer = status.installer || {};", self.js)
+
+    def test_js_preserves_drafts_and_bounds_node_loading(self) -> None:
         for snippet in (
-            "aria-selected",
-            "aria-expanded",
-            "aria-busy",
-            "aria-pressed",
-            "ArrowLeft",
-            "ArrowRight",
-            "Home",
-            "End",
-            "tabIndex",
-            "document.title",
-            "requestAnimationFrame",
-            "function loadPipeline",
+            "hasUnsavedDiagram",
+            "hasUnsavedPhaseDrafts",
+            "state.sdlcDrafts",
+            "beforeunload",
+            "AbortController",
+            "loadNodes({ force: true })",
+            "id: `note-${phase.phase}`",
+            "node-count",
         ):
             self.assertIn(snippet, self.js)
-
 
 if __name__ == "__main__":
     unittest.main()

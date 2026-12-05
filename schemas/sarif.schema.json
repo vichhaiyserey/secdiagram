@@ -1,0 +1,50 @@
+{
+  "$id": "https://secdiagram.com/schemas/sarif.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "runs": {
+      "items": {
+        "properties": {
+          "results": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tool": {
+            "properties": {
+              "driver": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "version": {
+      "const": "2.1.0"
+    }
+  },
+  "required": [
+    "runs",
+    "version"
+  ],
+  "title": "secdiagram security.sarif (OASIS SARIF 2.1.0)",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}
