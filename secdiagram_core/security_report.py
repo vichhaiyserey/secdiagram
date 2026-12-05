@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import __version__
+from .architecture_scorecard import ArchitectureScorecard, build_architecture_scorecard
 from .model import SEVERITY_RANK, Finding, Graph, Node, stable_id
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -89,6 +90,7 @@ class SecurityReport:
     security_enabled: bool
     finding_confidence_floor: float
     gate: Gate
+    scorecard: ArchitectureScorecard
     risk: Risk
     exploitability: dict[str, Any]
     priorities: list[Finding]
@@ -576,6 +578,13 @@ def build_security_report(
         ],
     )
     baseline = dict(meta.get("security_baseline") or {})
+    gate = _gate(findings, fail_on, enabled, policy)
+    scorecard = build_architecture_scorecard(
+        graph,
+        coverage=coverage,
+        gate_verdict=gate.verdict,
+        gate_reason=gate.reason,
+    )
     return SecurityReport(
         name=str(meta.get("name") or "repository"),
         commit=str(meta["commit"]) if meta.get("commit") else None,
@@ -586,7 +595,8 @@ def build_security_report(
         config_hash=str(meta["config_hash"]) if meta.get("config_hash") else None,
         security_enabled=enabled,
         finding_confidence_floor=float(meta.get("finding_confidence_floor") or 0.0),
-        gate=_gate(findings, fail_on, enabled, policy),
+        gate=gate,
+        scorecard=scorecard,
         risk=risk,
         exploitability=_exploitability(findings),
         priorities=new_findings[:PRIORITY_LIMIT],

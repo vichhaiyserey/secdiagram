@@ -83,7 +83,7 @@ secdiagram [-h] [--dir DIR] [--out OUT] [--format FORMAT]
 | `--max-file-bytes N` | `2097152` | Maximum bytes per selected file; `0` disables. Individual indexers also retain their own safety limits |
 | `--max-total-bytes N` | `67108864` | Total selected input byte budget; `0` disables. Input budget, not a process RSS cap |
 | `--security / --no-security` | enabled | Toggle SAST security rules and IaC configuration checks |
-| `--security-report {html,md,both}` | `none` | Write a standalone `security-report.html` and/or `SECURITY_REVIEW.md` |
+| `--security-report {html,md,both}` | `none` | Write a standalone `security-report.html` and/or `SECURITY_REVIEW.md`, including the architecture security scorecard, control posture, critical attack paths, design risks, and coverage confidence |
 | `--sonarqube-report PATH` | `none` | Import a SonarQube issues JSON export as security findings |
 | `--xray-report PATH` | `none` | Import JFrog Xray violations JSON as dependency findings |
 | `--zap-report PATH` | `none` | Import an OWASP ZAP Traditional JSON report as runtime findings and endpoint evidence. Reports are correlated with static routes; no scanner process or network target is used |
