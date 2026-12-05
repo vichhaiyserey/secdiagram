@@ -74,7 +74,8 @@ class CanonicalFindingTests(unittest.TestCase):
     def test_dedupe_key_is_stable_and_source_specific(self) -> None:
         first = _finding(source="secdiagram")
         second = _finding(source="sonarqube", external_id="rule-1")
-        self.assertEqual(dedupe_key(first, "prod"), dedupe_key(first, "prod"))
+        equivalent = _finding(source="secdiagram")
+        self.assertEqual(dedupe_key(first, "prod"), dedupe_key(equivalent, "prod"))
         self.assertEqual(correlation_key(first, "prod"), correlation_key(second, "prod"))
         self.assertNotEqual(dedupe_key(first, "prod"), dedupe_key(second, "prod"))
         self.assertNotEqual(dedupe_key(first, "prod"), dedupe_key(first, "staging"))

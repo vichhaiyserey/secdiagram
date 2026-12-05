@@ -225,10 +225,14 @@ def install_trivy(
         raise ExternalSetupError(
             f"SHA-256 verification failed for {asset_name}: expected {expected_sha256}, got {actual_sha256}"
         )
-    with tempfile.TemporaryDirectory() as tmp:
-        archive_path = Path(tmp) / asset_name
+    target_bin.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_bin.parent) as tmp:
+        staging = Path(tmp)
+        archive_path = staging / "download.archive"
         archive_path.write_bytes(archive_raw)
-        _extract_trivy_binary(archive_path, ext, target_bin)
+        staged_binary = staging / _trivy_binary_name()
+        _extract_trivy_binary(archive_path, ext, staged_binary)
+        os.replace(staged_binary, target_bin)
     return target_bin
 
 
