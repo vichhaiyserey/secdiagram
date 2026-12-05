@@ -366,6 +366,17 @@ This writes:
 - `SECURITY_REVIEW.md` — The same review formatted in GitHub-flavored Markdown.
 - `security.sarif` — OASIS SARIF v2.1.0 machine-readable export.
 
+### Architecture Security Scorecard
+
+The review opens with an architecture security scorecard before the vulnerability list. The verdict is one of `pass`, `conditional pass`, `fail`, or `insufficient evidence`, and it is deliberately separate from the CI gate.
+
+- **Facts vs judgments**: source-backed observations (components, endpoints, trust boundaries, flows, coverage) are listed separately from interpreted assessments (design risks, control gaps, coverage limitations).
+- **Architecture posture**: component and relationship counts, trust-boundary crossings, asset classes, external exposure, taint-flow completeness, unresolved references, parse errors, and truncation.
+- **Security control posture**: authentication, authorization, secrets, encryption, logging, input validation, dependency posture, and IaC/runtime controls. `no matching finding` means relevant rules ran and matched nothing; `not assessed` means static analysis cannot establish the control. Neither state is a pass.
+- **Critical attack paths**: only P0/P1 findings with proven or runtime-backed evidence are listed, with entry point, sink, exposure, and source references. A static path is not a confirmed exploit.
+- **Design risks**: broad unauthenticated ingress, elevated runtime privilege, unclear ownership, and unmanaged outbound calls are review signals, not proven vulnerabilities.
+- **Coverage confidence**: partial indexes, unsupported languages, skipped files, unresolved references, truncation, and disabled security analysis reduce confidence. Low or insufficient coverage returns `insufficient evidence`, never `pass`.
+
 ### Transparent Risk Index
 Calculated as:
 $$\text{Risk Index} = \min(100, 20 \times \text{critical} + 8 \times \text{high} + 3 \times \text{medium} + 1 \times \text{low})$$
