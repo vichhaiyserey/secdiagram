@@ -160,8 +160,8 @@ function setView(name, options = {}) {
   if (name === "installer") loadInstaller();
   if (name === "pipeline") loadPipeline();
   if (name === "investigation") {
-    loadInvestigations();
-    loadInvestigationDiagram();
+    void loadInvestigations();
+    void loadInvestigationDiagram();
   }
 }
 
@@ -231,9 +231,9 @@ async function selectInvestigation(id) {
     const view = await api(`${investigationApi}?id=${encodeURIComponent(id)}`);
     if (request === investigationDetailRequest) {
       renderInvestigation(view);
-      loadInvestigationDiagram(view.current ? id : "");
+      void loadInvestigationDiagram(view.current ? id : "");
     }
-    loadInvestigations();
+    void loadInvestigations();
   } catch (error) {
     if (request === investigationDetailRequest) setPanelStatus("investigation-status", error.message, true);
   } finally {
@@ -371,18 +371,23 @@ async function loadCore(options = {}) {
   }
   renderDashboard();
   renderPipeline();
-  if (state.view === "diagram") loadDiagram();
+  if (state.view === "diagram") void loadDiagram();
   setBusy("#view-dashboard", false);
 }
 
+function compareKeys(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 function canonicalRenames(renames) {
-  return JSON.stringify(Object.keys(renames || {}).sort().map((key) => [key, renames[key]]));
+  return JSON.stringify(Object.keys(renames || {}).sort(compareKeys).map((key) => [key, renames[key]]));
 }
 
 function hasUnsavedDiagram() {
   const saved = state.overrides || {};
-  const savedHidden = JSON.stringify([...(saved.hidden || [])].sort());
-  const currentHidden = JSON.stringify([...state.edits.hidden].sort());
+  const savedHidden = JSON.stringify([...(saved.hidden || [])].sort(compareKeys));
+  const currentHidden = JSON.stringify([...state.edits.hidden].sort(compareKeys));
   const direction = $("#direction") ? $("#direction").value || null : (saved.direction || null);
   const theme = $("#theme") ? $("#theme").value || null : (saved.theme || null);
   return canonicalRenames(state.edits.renames) !== canonicalRenames(saved.renames)
@@ -727,21 +732,21 @@ async function loadNodes(options = {}) {
   if (state.nodeQuery) params.set("q", state.nodeQuery);
   try {
     const result = await api(`/api/v1/studio/nodes?${params}`, { signal: controller.signal });
-    if (state.nodeAbort !== controller) return null;
+    if (controller.signal.aborted) return null;
     state.nodes = result.nodes || [];
     state.nodeTotal = Number.isFinite(result.total) ? result.total : state.nodes.length;
     state.nodesLoaded = true;
     renderNodeList();
     return null;
   } catch (error) {
-    if (state.nodeAbort !== controller || error.name === "AbortError") return null;
+    if (controller.signal.aborted || error.name === "AbortError") return null;
     state.nodes = [];
     state.nodeTotal = 0;
     state.nodesLoaded = false;
     renderNodeList();
     return error;
   } finally {
-    if (state.nodeAbort === controller) state.nodeAbort = null;
+    if (!controller.signal.aborted) state.nodeAbort = null;
   }
 }
 
@@ -758,7 +763,7 @@ async function loadDiagram() {
         .then((source) => ({ source }))
         .catch((error) => ({ error })),
     ]);
-    if (state.diagramAbort !== controller) return;
+    if (controller.signal.aborted) return;
     if (sourceResult.error) {
       const message = sourceResult.error.name === "AbortError" ? "request cancelled" : sourceResult.error.message;
       $("#mermaid-source").textContent = `Could not load diagram: ${message}`;
@@ -770,7 +775,7 @@ async function loadDiagram() {
     }
     renderOverridesMeta();
   } finally {
-    if (state.diagramAbort === controller) {
+    if (!controller.signal.aborted) {
       state.diagramAbort = null;
       setBusy("#view-diagram", false);
     }
@@ -790,7 +795,7 @@ async function renderSvg() {
   setPanelStatus("diagram-status", `Rendering ${label} diagram…`);
   try {
     const response = await fetch(`/api/v1/studio/render?${diagramParams()}`, { signal: controller.signal });
-    if (state.renderAbort !== controller) return;
+    if (controller.signal.aborted) return;
     if (!response.ok) {
       let message = `Render failed (${response.status})`;
       try {
@@ -800,7 +805,7 @@ async function renderSvg() {
       throw new Error(message);
     }
     const svg = await response.text();
-    if (state.renderAbort !== controller) return;
+    if (controller.signal.aborted) return;
     const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     if (state.renderUrl) URL.revokeObjectURL(state.renderUrl);
     state.renderUrl = url;
@@ -808,7 +813,7 @@ async function renderSvg() {
     setPanelStatus("diagram-status", `Rendered ${label} diagram locally.`);
     toast("Rendered locally with Mermaid CLI");
   } catch (error) {
-    if (state.renderAbort !== controller || error.name === "AbortError") return;
+    if (controller.signal.aborted || error.name === "AbortError") return;
     preview.replaceChildren(
       el("div", { class: "placeholder" },
         el("div", { text: "Local SVG rendering is unavailable." }),
@@ -819,7 +824,7 @@ async function renderSvg() {
     setPanelStatus("diagram-status", error.message, true);
     toast(error.message, true);
   } finally {
-    if (state.renderAbort === controller) {
+    if (!controller.signal.aborted) {
       state.renderAbort = null;
       setBusy(preview, false);
       button.disabled = false;
@@ -1107,7 +1112,7 @@ function bindEvents() {
         item.setAttribute("aria-pressed", selected ? "true" : "false");
       });
       invalidatePreview();
-      loadDiagram();
+      void loadDiagram();
     });
   });
   $("#render-svg").addEventListener("click", renderSvg);
@@ -1131,12 +1136,12 @@ function bindEvents() {
   $("#direction").addEventListener("change", () => {
     renderOverridesMeta();
     invalidatePreview();
-    if (state.view === "diagram") loadDiagram();
+    if (state.view === "diagram") void loadDiagram();
   });
   $("#theme").addEventListener("change", () => {
     renderOverridesMeta();
     invalidatePreview();
-    if (state.view === "diagram") loadDiagram();
+    if (state.view === "diagram") void loadDiagram();
   });
 
   $("#handoff-preview").addEventListener("click", () => previewHandoff(false));
@@ -1144,26 +1149,26 @@ function bindEvents() {
   $("#investigation-search").addEventListener("submit", (event) => {
     event.preventDefault();
     investigationOffset = 0;
-    loadInvestigations();
+    void loadInvestigations();
   });
   $("#investigation-scope").addEventListener("change", () => {
     investigationOffset = 0;
-    loadInvestigations();
+    void loadInvestigations();
   });
   $("#investigation-prev").addEventListener("click", () => {
     investigationOffset = Math.max(0, investigationOffset - 30);
-    loadInvestigations();
+    void loadInvestigations();
   });
   $("#investigation-next").addEventListener("click", () => {
     investigationOffset += 30;
-    loadInvestigations();
+    void loadInvestigations();
   });
   $("#investigation-reset-diagram").addEventListener("click", () => {
     investigationComponent = "";
     investigationOffset = 0;
     investigationScale = 1;
-    loadInvestigations();
-    loadInvestigationDiagram();
+    void loadInvestigations();
+    void loadInvestigationDiagram();
   });
   $("#investigation-zoom-in").addEventListener("click", () => zoomInvestigationDiagram(0.25));
   $("#investigation-zoom-out").addEventListener("click", () => zoomInvestigationDiagram(-0.25));
@@ -1172,8 +1177,8 @@ function bindEvents() {
     if (!node) return;
     investigationComponent = node.dataset.component;
     investigationOffset = 0;
-    loadInvestigations();
-    loadInvestigationDiagram();
+    void loadInvestigations();
+    void loadInvestigationDiagram();
   };
   $("#investigation-diagram").addEventListener("click", pickComponent);
   $("#investigation-diagram").addEventListener("keydown", (event) => {

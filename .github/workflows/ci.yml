@@ -69,28 +69,48 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       SONAR_CI_ANALYSIS_ENABLED: ${{ vars.SONAR_CI_ANALYSIS_ENABLED }}
     steps:
+      - name: Check Sonar configuration
+        id: sonar-config
+        shell: bash
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [[ -n "$SONAR_TOKEN" && "$SONAR_CI_ANALYSIS_ENABLED" == true ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Explain missing Sonar configuration
-        if: env.SONAR_TOKEN == '' || env.SONAR_CI_ANALYSIS_ENABLED != 'true'
+        if: steps.sonar-config.outputs.enabled != 'true'
         run: echo '::notice::Coverage artifacts are available. CI-based Sonar import requires SONAR_TOKEN and SONAR_CI_ANALYSIS_ENABLED=true after Automatic Analysis is disabled. Automatic Analysis is otherwise unchanged.'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.SONAR_TOKEN != '' && env.SONAR_CI_ANALYSIS_ENABLED == 'true'
+        if: steps.sonar-config.outputs.enabled == 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Download Python coverage
-        if: env.SONAR_TOKEN != '' && env.SONAR_CI_ANALYSIS_ENABLED == 'true'
+        if: steps.sonar-config.outputs.enabled == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-ubuntu-latest
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.sonar-config.outputs.enabled == 'true'
+        with:
+          node-version: "22.21.0"
+      - name: Test Studio requests and generate JavaScript coverage
+        if: steps.sonar-config.outputs.enabled == 'true'
+        run: >-
+          node --experimental-test-coverage
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=lcov --test-reporter-destination=studio-coverage.info
+          --test tests/test_studio_requests.cjs
       - name: Analyze source and import coverage
-        if: env.SONAR_TOKEN != '' && env.SONAR_CI_ANALYSIS_ENABLED == 'true'
+        if: steps.sonar-config.outputs.enabled == 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           scannerVersion: 8.5.0.16571
         env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
 
   quality:
