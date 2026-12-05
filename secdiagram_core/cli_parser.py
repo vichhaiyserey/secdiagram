@@ -98,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="secdiagram",
         description="Build deterministic architecture, relationship, and security diagrams for a Python repository.",
         epilog=(
+            "Start an offline guided scan: secdiagram walkthrough\n"
             "Compare saved threat models offline: secdiagram threat-diff BEFORE.json AFTER.json "
             "--format md|json [--out FILE]\n"
             "Install the user-level Studio and agent skill: secdiagram studio install\n"

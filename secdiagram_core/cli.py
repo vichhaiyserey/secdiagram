@@ -758,6 +758,10 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
 def main(argv: list[str] | None = None) -> int:
     """Keep JSON stdout a single versioned document, including failed scans."""
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "walkthrough":
+        from .cli_walkthrough import walkthrough_main
+
+        return walkthrough_main(argv[1:], main)
     machine = "--output=json" in argv or any(
         value == "--output" and index + 1 < len(argv) and argv[index + 1] == "json"
         for index, value in enumerate(argv)
