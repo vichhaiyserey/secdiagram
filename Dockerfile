@@ -6,8 +6,16 @@ COPY docker/mermaid/package.json docker/mermaid/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts \
     && npm cache clean --force
 
-# Stage 2: Final runtime image
-FROM python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+# Build the first-party wheel with pinned, binary-only build tooling.
+FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS wheel-builder
+WORKDIR /build
+COPY pyproject.toml README.md ./
+COPY secdiagram_core ./secdiagram_core
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps pip==26.3 setuptools==84.2.1 \
+    && python -m pip wheel --no-cache-dir --no-deps --no-build-isolation --wheel-dir /wheels .
+
+# Final runtime image
+FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime
 
 # Labels following OCI specifications
 LABEL org.opencontainers.image.title="secdiagram" \
@@ -53,8 +61,13 @@ WORKDIR /app
 # Copy application source code
 COPY . /app
 
-# Install secdiagram package
-RUN pip install --no-cache-dir .
+# pip is a build tool; neither analysis nor Studio needs it at runtime.
+# Remove both the live copy and ensurepip's archived wheel so a runtime or
+# newly created Studio environment cannot restore vulnerable vendored packages.
+RUN --mount=type=bind,from=wheel-builder,source=/wheels,target=/wheels \
+    python -m pip install --no-cache-dir --no-index --no-deps --only-binary=:all: /wheels/secdiagram-*.whl \
+    && python -m pip uninstall --yes pip \
+    && python -c "import ensurepip, pathlib, shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent)"
 
 # Switch to non-root user and target volume
 USER secdiagram

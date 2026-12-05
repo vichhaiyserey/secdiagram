@@ -153,6 +153,13 @@ Graph Data:
 """,
 }
 
+TEMPLATES["investigation"] = (
+    "Draft a defensive review of the one recorded finding for an engineer. Explain the "
+    "possible impact, limitations of the evidence, and remediation review questions. "
+    "Cite evidence with [[path:line]] using only the supplied locations. "
+    "Keep the review concise and distinguish observations from hypotheses. "
+    "Never provide exploit payloads, attack instructions, or bypass procedures."
+)
 PROMPT = TEMPLATES["comprehensive"]
 
 EVIDENCE_RULES = """

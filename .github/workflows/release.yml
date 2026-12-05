@@ -6,8 +6,7 @@ on:
       - "v*"
       - "[0-9]*"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,6 +20,8 @@ env:
 jobs:
   verify:
     name: Verify tag is on main
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -55,6 +56,8 @@ jobs:
 
   test:
     name: Unit tests
+    permissions:
+      contents: read
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -75,6 +78,8 @@ jobs:
 
   build:
     name: Build Python distributions
+    permissions:
+      contents: read
     needs: [verify, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -97,11 +102,53 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  build-vsix:
+    name: Build VS Code extension (VSIX)
+    permissions:
+      contents: read
+    needs: [verify, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+      - name: Install and package VSIX
+        working-directory: vscode-extension
+        run: |
+          npm ci --ignore-scripts
+          npm run package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vsix-dist
+          path: vscode-extension/*.vsix
+          if-no-files-found: error
+
+  pypi-publish:
+    name: Publish Python distributions to PyPI
+    needs: [build, build-vsix, docker-publish]
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/secdiagram/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
   github-release:
     name: Publish GitHub release
-    # Publish the GitHub release only after the image passed its gates and
-    # was pushed, so the two release artifacts never diverge.
-    needs: [build, docker-publish]
+    needs: [pypi-publish]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -110,6 +157,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: python-dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vsix-dist
           path: dist
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
@@ -142,6 +193,8 @@ jobs:
             ${{ env.IMAGE_NAME }}:${{ github.ref_name }}
       - name: Smoke test CLI
         run: docker run --rm ${{ env.IMAGE_NAME }}:${{ github.ref_name }} --help
+      - name: Verify minimal offline Studio runtime
+        run: docker run --rm --network none --entrypoint python ${{ env.IMAGE_NAME }}:${{ github.ref_name }} /app/scripts/verify_container_runtime.py
       - name: Verify containerized diagram generation
         run: |
           docker run --rm -v "${{ github.workspace }}:/repo" ${{ env.IMAGE_NAME }}:${{ github.ref_name }} --dir /repo/tests/fixtures/sample_app --out /tmp/verify-out --format mermaid --image png --no-security
@@ -174,6 +227,8 @@ jobs:
   # cache, so the pushed layers are the ones that were scanned.
   docker-publish:
     name: Publish Docker Hub image
+    permissions:
+      contents: read
     needs: [build, docker-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 60

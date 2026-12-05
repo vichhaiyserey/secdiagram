@@ -1,0 +1,271 @@
+{
+  "$id": "https://secdiagram.com/schemas/evidence-snapshot.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "canonical_sha256": {
+      "minLength": 64,
+      "type": "string"
+    },
+    "environment": {
+      "type": "string"
+    },
+    "finding_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings": {
+      "items": {
+        "properties": {
+          "acceptance": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "component": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "dedupe_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "due_date": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "evidence_links": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "evidence_state": {
+            "enum": [
+              "unverified",
+              "static_corroborated",
+              "runtime_observed",
+              "advisory_corroborated",
+              "accepted",
+              "fixed",
+              "retest_required"
+            ],
+            "type": "string"
+          },
+          "finding_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fix": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "lifecycle": {
+            "type": "object"
+          },
+          "location": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "model": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "object"
+          },
+          "remediation": {
+            "type": "object"
+          },
+          "risk": {
+            "type": "object"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ],
+            "type": "string"
+          },
+          "sink": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ticket": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "trace": {
+            "items": {
+              "properties": {
+                "col": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "type": {
+            "enum": [
+              "sast",
+              "sca",
+              "dast",
+              "iac",
+              "secret",
+              "runtime"
+            ],
+            "type": "string"
+          },
+          "verification": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "vulnerability": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "model",
+          "id",
+          "title",
+          "type",
+          "severity",
+          "evidence_state",
+          "sources",
+          "evidence",
+          "risk",
+          "owner",
+          "lifecycle"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "const": "secdiagram-evidence-snapshot"
+    },
+    "meta": {
+      "type": "object"
+    },
+    "model": {
+      "type": "string"
+    },
+    "reports": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "object"
+    },
+    "schema_version": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "canonical_sha256",
+    "finding_count",
+    "findings",
+    "kind",
+    "model",
+    "reports",
+    "repository",
+    "schema_version",
+    "snapshot_id"
+  ],
+  "title": "secdiagram evidence-snapshot.json",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

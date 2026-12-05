@@ -4,11 +4,45 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 SCHEMA_VERSION = 1
+SCHEMA_FEATURES = (
+    "finding.assessment/v1",
+    "finding.rule/v1",
+    "finding.provenance/v1",
+    "finding.remediation/v1",
+    "finding.provenance/v2",
+    "analysis.coverage/v1",
+    "analysis.swift/v1",
+    "analysis.application/v1",
+    "finding.application_context/v1",
+    "finding.lifecycle/v1",
+    "evidence.snapshot/v1",
+    "remediation.backlog/v1",
+)
 
 from .analyzer import AnalysisConfig, AnalysisResult, analyze, run_analysis
+from .backlog import (
+    build_backlog,
+    render_backlog_json,
+    render_backlog_markdown,
+    render_github_issues,
+    render_gitlab_issues,
+    render_jira_issues,
+)
 from .config import SecdiagramConfig, load_config
+from .evidence_model import (
+    EvidenceSnapshotError,
+    build_evidence_snapshot,
+    canonical_finding,
+    correlation_key,
+    dedupe_key,
+    group_findings,
+    load_evidence_snapshot,
+    load_lifecycle,
+    verify_evidence_snapshot,
+    write_evidence_snapshot,
+)
 from .frameworks import register_framework, register_sanitizer, register_sink
 from .high_level import (
     HighLevelArchitecture,
@@ -90,6 +124,7 @@ def render_mermaid(
 __all__ = [
     "__version__",
     "SCHEMA_VERSION",
+    "SCHEMA_FEATURES",
     "analyze",
     "run_analysis",
     "AnalysisConfig",
@@ -99,6 +134,22 @@ __all__ = [
     "render_vex",
     "render_image",
     "ImageRenderError",
+    "build_evidence_snapshot",
+    "write_evidence_snapshot",
+    "load_evidence_snapshot",
+    "verify_evidence_snapshot",
+    "canonical_finding",
+    "group_findings",
+    "dedupe_key",
+    "correlation_key",
+    "load_lifecycle",
+    "EvidenceSnapshotError",
+    "build_backlog",
+    "render_backlog_json",
+    "render_backlog_markdown",
+    "render_jira_issues",
+    "render_gitlab_issues",
+    "render_github_issues",
     "HighLevelArchitecture",
     "Subsystem",
     "SubsystemConnection",

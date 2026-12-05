@@ -1,0 +1,54 @@
+{
+  "$id": "https://secdiagram.com/schemas/cli-envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "diff": {
+      "type": "object"
+    },
+    "error": {
+      "type": "string"
+    },
+    "exit_code": {
+      "type": "integer"
+    },
+    "health": {
+      "type": "object"
+    },
+    "plan": {
+      "type": "object"
+    },
+    "schema_version": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "stages": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "written": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "exit_code",
+    "schema_version",
+    "status"
+  ],
+  "title": "secdiagram CLI JSON console envelope",
+  "type": "object",
+  "x-secdiagram-schema-version": 1,
+  "x-secdiagram-version": "0.5.0"
+}

@@ -17,11 +17,18 @@ _SOURCE_LABEL = {
     "secdiagram": "secdiagram SAST",
     "sonarqube": "SonarQube",
     "xray": "JFrog Xray",
+    "zap": "OWASP ZAP",
+    "nuclei": "Nuclei",
 }
 
 _EXTERNAL_WHY = (
     "An external scanner reports this component or issue as security-relevant. "
     "Treat the scanner evidence as the source of truth and verify the affected version."
+)
+
+_RUNTIME_WHY = (
+    "A dynamic scanner observed this issue against the running application. "
+    "The runtime request is direct evidence that the affected endpoint is reachable."
 )
 
 
@@ -51,18 +58,27 @@ def _confidence(finding: Finding) -> str:
 
 
 def _badges(finding: Finding) -> list[str]:
-    if is_known_exploited(finding):
-        return ["Known exploited", "Advisory validated"]
-    if is_validated(finding):
-        return ["Advisory validated"]
-    if finding.trace:
-        return ["Taint-confirmed"]
-    if finding.source != "secdiagram":
-        return ["Scanner-reported"]
-    return ["Heuristic"]
+    badges: list[str]
+    if finding.metadata.get("runtime_confirmed"):
+        badges = ["Runtime-confirmed"]
+    elif is_known_exploited(finding):
+        badges = ["Known exploited", "Advisory validated"]
+    elif is_validated(finding):
+        badges = ["Advisory validated"]
+    elif finding.trace:
+        badges = ["Taint-confirmed"]
+    elif finding.source != "secdiagram":
+        badges = ["Scanner-reported"]
+    else:
+        badges = ["Heuristic"]
+    if finding.exploitability:
+        badges.append(f"Exploitability {finding.exploitability}")
+    return badges
 
 
 def _why(finding: Finding) -> str:
+    if finding.metadata.get("runtime_confirmed"):
+        return _RUNTIME_WHY
     if finding.source != "secdiagram" and finding.category == "external":
         return _EXTERNAL_WHY
     return CATEGORY_DESCRIPTIONS.get(
@@ -87,6 +103,19 @@ def _provenance(finding: Finding) -> list[tuple[str, str]]:
     if finding.external_id:
         items.append(("External ID", finding.external_id))
     metadata = finding.metadata or {}
+    assessment = metadata.get("exploitability")
+    if isinstance(assessment, dict):
+        items.append(
+            (
+                "Exploitability",
+                f"{assessment.get('level', 'unknown')} ({assessment.get('score', 0)}/10)",
+            )
+        )
+        items.append(("Impact class", str(assessment.get("impact_class") or "other")))
+        items.append(("Recommended action", str(assessment.get("recommended_action") or "investigate")))
+        conditions = assessment.get("conditions") or []
+        if conditions:
+            items.append(("Conditions", "; ".join(str(condition) for condition in conditions)))
     for key, label in (
         ("package", "Package"),
         ("version", "Version"),
@@ -106,6 +135,20 @@ def _provenance(finding: Finding) -> list[tuple[str, str]]:
         else:
             text = str(value)
         items.append((label, text))
+    runtime = metadata.get("runtime")
+    if isinstance(runtime, dict):
+        runtime_route = str(runtime.get("matched_route") or "")
+        if runtime_route:
+            items.append(("Runtime route", runtime_route))
+        runtime_path = str(runtime.get("path") or "")
+        if runtime_path and runtime_path != runtime_route:
+            items.append(("Observed path", runtime_path))
+        runtime_param = str(runtime.get("param") or "")
+        if runtime_param:
+            items.append(("Observed parameter", runtime_param))
+        runtime_status = runtime.get("status_code")
+        if runtime_status is not None:
+            items.append(("HTTP status", str(runtime_status)))
     validation = metadata.get("validation") or {}
     if validation:
         sources = ", ".join(str(source) for source in validation.get("sources") or [])
@@ -168,6 +211,169 @@ def _external_summary(report: SecurityReport) -> str:
     return ", ".join(bits) if bits else "No external scanner reports or advisory databases imported."
 
 
+def _evidence_text(refs: list[str], limit: int = 6) -> str:
+    if not refs:
+        return "-"
+    shown = ", ".join(f"`{_md(ref)}`" for ref in refs[:limit])
+    if len(refs) > limit:
+        shown += f" (+{len(refs) - limit} more)"
+    return shown
+
+
+def _scorecard_markdown(report: SecurityReport) -> list[str]:
+    card = report.scorecard
+    verdict = card.verdict
+    lines = ["## Architecture security scorecard", ""]
+    lines.append(f"**Verdict: {_md(verdict.label)}** - {_md(verdict.statement)}")
+    lines.append("")
+    if verdict.rationale:
+        lines.append("Rationale:")
+        lines.append("")
+        for item in verdict.rationale:
+            lines.append(f"- {_md(item)}")
+        lines.append("")
+    posture = card.architecture_posture
+    entry = posture["entry_points"]
+    boundaries = posture["trust_boundaries"]
+    assets = posture["assets"]
+    flows = posture["data_flow"]
+    resolution = posture["resolution"]
+    lines.append("### Architecture posture")
+    lines.append("")
+    lines.append("| Metric | Observed |")
+    lines.append("|---|---|")
+    lines.append(
+        f"| Components / relationships | {posture['components']['nodes']} / {posture['components']['edges']} |"
+    )
+    lines.append(
+        f"| Findings active / baselined | {posture['findings']['active']} / {posture['findings']['baselined']} |"
+    )
+    lines.append(
+        f"| Endpoints (auth / no marker / other) | {entry['endpoints']} "
+        f"({entry['authenticated']} / {entry['unauthenticated']} / {entry['other']}) |"
+    )
+    lines.append(
+        f"| Trust boundaries / assets | {boundaries['total']} / {assets['total']} |"
+    )
+    lines.append(
+        f"| Proven taint flows / interprocedural | {flows['proven_flows']} / {flows['interprocedural']} |"
+    )
+    lines.append(
+        f"| Unresolved references / parse errors / truncated | "
+        f"{resolution['unresolved_references']} / {resolution['parse_errors']} / "
+        f"{'yes' if resolution['truncated'] else 'no'} |"
+    )
+    lines.append("")
+    if boundaries["by_kind"]:
+        lines.append(
+            "Trust-boundary crossings: "
+            + ", ".join(f"{key} ({value})" for key, value in boundaries["by_kind"].items())
+            + "."
+        )
+        lines.append("")
+    if assets["by_kind"]:
+        lines.append(
+            "Asset records: "
+            + ", ".join(f"{key} ({value})" for key, value in assets["by_kind"].items())
+            + "."
+        )
+        lines.append("")
+
+    lines.append("### Security control posture")
+    lines.append("")
+    lines.append("| Control | Status | Evidence | Findings |")
+    lines.append("|---|---|---|---|")
+    for control in card.control_posture:
+        lines.append(
+            f"| {_md(control.name)} | {_md(control.status.replace('_', ' '))} | "
+            f"{_evidence_text(control.evidence)} | {control.finding_count} |"
+        )
+    lines.append("")
+    lines.append(
+        "`no matching finding` means the relevant rules ran and matched nothing; "
+        "`not assessed` means static analysis cannot establish the control. Neither state is a pass."
+    )
+    lines.append("")
+
+    lines.append("### Critical attack paths")
+    lines.append("")
+    if not card.critical_attack_paths:
+        lines.append("No P0/P1 evidence-backed source-to-sink path was selected.")
+    else:
+        lines.append("| Priority | Path | Exposure | Evidence | Finding |")
+        lines.append("|---|---|---|---|---|")
+        for path in card.critical_attack_paths:
+            path_text = " -> ".join(
+                value for value in (path.entry or "entry not resolved", path.sink or "sink not resolved")
+            )
+            lines.append(
+                f"| **{path.priority}** ({path.score}) | {_md(path_text)} | "
+                f"{_md(path.exposure)} | "
+                + _evidence_text(path.evidence, limit=3)
+                + f" | `{_md(path.finding_id)}` |"
+            )
+    lines.append("")
+    lines.append(
+        "These are static source-to-sink paths with high-impact evidence. "
+        "They are not confirmed exploits and do not prove live exposure."
+    )
+    lines.append("")
+
+    lines.append("### Design risks")
+    lines.append("")
+    if not card.design_risks:
+        lines.append("No architecture-level design risk signal was selected.")
+        lines.append("")
+    else:
+        for risk in card.design_risks:
+            lines.append(f"- **{_md(risk.title)}** ({_md(risk.level)}, confidence {_md(risk.confidence)}): "
+                         f"{_md(risk.statement)}")
+            if risk.evidence:
+                lines.append(f"  - Evidence: {_evidence_text(risk.evidence)}")
+            lines.append(f"  - Recommendation: {_md(risk.recommendation)}")
+        lines.append("")
+
+    coverage = card.coverage
+    lines.append("### Coverage confidence")
+    lines.append("")
+    lines.append(
+        f"**{_md(coverage.level)}** ({coverage.score}/100) - {_md(coverage.statement)}"
+    )
+    lines.append("")
+    if coverage.gaps:
+        for gap in coverage.gaps:
+            lines.append(f"- {_md(gap)}")
+    else:
+        lines.append("- No material coverage gap was detected in the supported analysis scope.")
+    lines.append("")
+
+    lines.append("### Facts and judgments")
+    lines.append("")
+    lines.append("**Facts: source-backed observations.**")
+    lines.append("")
+    lines.append("| Observation | Source | Evidence |")
+    lines.append("|---|---|---|")
+    for fact in card.facts:
+        lines.append(
+            f"| {_md(fact.statement)} | {_md(fact.source)} | {_evidence_text(fact.evidence, limit=3)} |"
+        )
+    lines.append("")
+    lines.append("**Judgments: interpreted assessments.**")
+    lines.append("")
+    if not card.judgments:
+        lines.append("No separate architecture judgment was produced.")
+    else:
+        lines.append("| Kind | Assessment | Confidence | Evidence |")
+        lines.append("|---|---|---|---|")
+        for judgment in card.judgments:
+            lines.append(
+                f"| {_md(judgment.kind.replace('_', ' '))} | {_md(judgment.statement)} | "
+                f"{_md(judgment.confidence)} | {_evidence_text(judgment.evidence, limit=3)} |"
+            )
+    lines.append("")
+    return lines
+
+
 def render_security_markdown(report: SecurityReport) -> str:
     """Render a deterministic Markdown security review."""
     lines: list[str] = []
@@ -180,7 +386,10 @@ def render_security_markdown(report: SecurityReport) -> str:
         + (" | working tree dirty" if report.dirty else "")
     )
     lines.append("")
-    lines.append(f"**Verdict: {report.gate.verdict}** - {_md(report.gate.reason)}")
+    lines.append(f"**CI gate: {report.gate.verdict}** - {_md(report.gate.reason)}")
+    lines.append("")
+    lines.extend(_scorecard_markdown(report))
+    lines.append("## Risk overview")
     lines.append("")
     lines.append("| Risk index | New findings | Critical / High | Baseline-suppressed |")
     lines.append("|---|---:|---:|---:|")
@@ -209,6 +418,18 @@ def render_security_markdown(report: SecurityReport) -> str:
         for category, count in sorted(report.risk.by_category.items()):
             lines.append(f"| {_md(category)} | {count} |")
         lines.append("")
+    lines.append("### Exploitability triage")
+    lines.append("")
+    lines.append("| Exploitability | New findings |")
+    lines.append("|---|---:|")
+    for level in ("likely", "plausible", "unlikely", "informational"):
+        lines.append(f"| {level.title()} | {report.exploitability['by_level'][level]} |")
+    lines.append("")
+    lines.append(
+        "Exploitability combines impact class, evidence provenance, reachability, mitigation, "
+        "deployment context, and confidence. It is a triage aid, not a proof of exploitability."
+    )
+    lines.append("")
     if report.gate.threshold:
         lines.append(
             f"CI gate: new findings at or above **{report.gate.threshold}** must be resolved "
@@ -237,6 +458,20 @@ def render_security_markdown(report: SecurityReport) -> str:
         f"- **{len(surface.external_dependencies)}** external dependency name(s) and "
         f"**{len(surface.infrastructure)}** infrastructure artifact(s) observed."
     )
+    runtime = report.runtime
+    if runtime:
+        runtime_sources = ", ".join(
+            _md(source) for source in runtime.get("sources") or []
+        ) or "DAST"
+        lines.append(
+            f"- Runtime evidence from {runtime_sources}: "
+            f"**{int(runtime.get('requests') or 0)}** request(s), "
+            f"**{int(runtime.get('matched_requests') or 0)}** matched to "
+            f"**{int(runtime.get('endpoints_observed') or 0)}** of "
+            f"**{int(runtime.get('endpoints_total') or 0)}** endpoint(s); "
+            f"**{int(runtime.get('confirmed_findings') or 0)}** runtime-confirmed finding(s), "
+            f"**{int(runtime.get('runtime_only_count') or 0)}** runtime-only endpoint(s)."
+        )
     if surface.risky_infrastructure:
         lines.append(
             "- Risky infrastructure markers: " + ", ".join(_md(item) for item in surface.risky_infrastructure) + "."
@@ -248,15 +483,26 @@ def render_security_markdown(report: SecurityReport) -> str:
     )
     lines.append("")
     if surface.endpoints:
-        lines.append("| Endpoint | Routes | Auth marker | Source |")
-        lines.append("|---|---|---|---|")
+        lines.append("| Endpoint | Routes | Auth marker | Runtime evidence | Source |")
+        lines.append("|---|---|---|---|---|")
         for endpoint in surface.endpoints[:40]:
             route_text = ", ".join(_md(route) for route in endpoint.routes) or "-"
             auth = "yes" if endpoint.authenticated else "not detected"
             ref = f"`{endpoint.path}:{endpoint.line}`" if endpoint.path and endpoint.line else "-"
-            lines.append(f"| `{_md(endpoint.qualname)}` | {route_text} | {auth} | {ref} |")
+            if endpoint.runtime_requests:
+                sources = ", ".join(_md(source) for source in endpoint.runtime_sources)
+                runtime_text = f"{endpoint.runtime_requests} request(s)" + (
+                    f" ({sources})" if sources else ""
+                )
+            else:
+                runtime_text = "-"
+            lines.append(
+                f"| `{_md(endpoint.qualname)}` | {route_text} | {auth} | {runtime_text} | {ref} |"
+            )
         if len(surface.endpoints) > 40:
-            lines.append(f"| ... | {len(surface.endpoints) - 40} more endpoint(s) | | |")
+            lines.append(
+                f"| ... | {len(surface.endpoints) - 40} more endpoint(s) | | | |"
+            )
         lines.append("")
     if surface.external_dependencies:
         shown = ", ".join(f"`{_md(name)}`" for name in surface.external_dependencies[:24])
@@ -375,7 +621,7 @@ def render_security_markdown(report: SecurityReport) -> str:
     lines.append(f"| Security analysis | {'enabled' if coverage['security_enabled'] else 'disabled'} |")
     lines.append(f"| Files discovered / skipped | {coverage['files_discovered']} / {coverage['files_skipped']} |")
     lines.append(
-        f"| Python / Java / C#+JS+TS+PHP+Go / IaC files | {coverage['python_files']} / "
+        f"| Python / Java / polyglot / IaC files | {coverage['python_files']} / "
         f"{coverage['java_files']} / {coverage.get('polyglot_files', 0)} / {coverage['iac_files']} |"
     )
     lines.append(f"| Unresolved dynamic references | {coverage['unresolved_count']} |")
@@ -618,6 +864,142 @@ footer{margin-top:40px;border-top:1px solid var(--line);padding-top:12px;font-si
 """
 
 
+def _evidence_html(refs: list[str], limit: int = 5) -> str:
+    if not refs:
+        return "-"
+    shown = ", ".join(f"<code>{_h(ref)}</code>" for ref in refs[:limit])
+    if len(refs) > limit:
+        shown += f" (+{len(refs) - limit} more)"
+    return shown
+
+
+def _scorecard_html(report: SecurityReport) -> list[str]:
+    card = report.scorecard
+    verdict = card.verdict
+    posture = card.architecture_posture
+    entry = posture["entry_points"]
+    lines = ['<section id="scorecard">', "<h2>Architecture security scorecard</h2>"]
+    lines.append(f'<div class="verdict v-{"pass" if verdict.level == "pass" else "fail" if verdict.level == "fail" else "info"}">'
+                 f"{_h(verdict.label)}<small>{_h(verdict.statement)}</small></div>")
+    if verdict.rationale:
+        lines.append('<div class="callout"><strong>Verdict rationale.</strong><ul class="limits">')
+        for item in verdict.rationale:
+            lines.append(f"<li>{_h(item)}</li>")
+        lines.append("</ul></div>")
+    lines.append("<h3>Architecture posture</h3>")
+    lines.append(
+        _html_table(
+            ["Metric", "Observed"],
+            [
+                [_h("Components / relationships"), _h(f"{posture['components']['nodes']} / {posture['components']['edges']}")],
+                [_h("Findings active / baselined"), _h(f"{posture['findings']['active']} / {posture['findings']['baselined']}")],
+                [
+                    _h("Endpoints (auth / no marker / other)"),
+                    _h(f"{entry['endpoints']} ({entry['authenticated']} / {entry['unauthenticated']} / {entry['other']})"),
+                ],
+                [
+                    _h("Trust boundaries / assets"),
+                    _h(f"{posture['trust_boundaries']['total']} / {posture['assets']['total']}"),
+                ],
+                [
+                    _h("Proven taint flows / interprocedural"),
+                    _h(f"{posture['data_flow']['proven_flows']} / {posture['data_flow']['interprocedural']}"),
+                ],
+                [
+                    _h("Unresolved references / parse errors / truncated"),
+                    _h(
+                        f"{posture['resolution']['unresolved_references']} / "
+                        f"{posture['resolution']['parse_errors']} / "
+                        f"{'yes' if posture['resolution']['truncated'] else 'no'}"
+                    ),
+                ],
+            ],
+            compact=True,
+        )
+    )
+    lines.append("<h3>Security control posture</h3>")
+    rows = [
+        [
+            _h(control.name),
+            _h(control.status.replace("_", " ")),
+            _h(", ".join(control.evidence[:3]) or "-"),
+            _h(str(control.finding_count)),
+        ]
+        for control in card.control_posture
+    ]
+    lines.append(_html_table(["Control", "Status", "Evidence", "Findings"], rows))
+    lines.append(
+        '<p class="callout">"No matching finding" means relevant rules ran and matched nothing; '
+        '"not assessed" means static analysis cannot establish the control. Neither is a pass.</p>'
+    )
+    lines.append("<h3>Critical attack paths</h3>")
+    if not card.critical_attack_paths:
+        lines.append("<p>No P0/P1 evidence-backed source-to-sink path was selected.</p>")
+    else:
+        rows = [
+            [
+                _h(f"{path.priority} ({path.score})"),
+                _h(f"{path.entry or 'entry not resolved'} -> {path.sink or 'sink not resolved'}"),
+                _h(path.exposure),
+                _h(path.finding_id),
+            ]
+            for path in card.critical_attack_paths
+        ]
+        lines.append(_html_table(["Priority", "Path", "Exposure", "Finding"], rows))
+    lines.append(
+        '<p class="callout">These are static source-to-sink paths with high-impact evidence. '
+        "They are not confirmed exploits and do not prove live exposure.</p>"
+    )
+    lines.append("<h3>Design risks</h3>")
+    if not card.design_risks:
+        lines.append("<p>No architecture-level design risk signal was selected.</p>")
+    else:
+        lines.append('<ul class="limits">')
+        for risk in card.design_risks:
+            lines.append(
+                f"<li><strong>{_h(risk.title)}</strong> ({_h(risk.level)}, confidence {_h(risk.confidence)}): "
+                f"{_h(risk.statement)}<br><em>Recommendation:</em> {_h(risk.recommendation)}"
+                + (f"<br>Evidence: {_evidence_html(risk.evidence, 3)}" if risk.evidence else "")
+                + "</li>"
+            )
+        lines.append("</ul>")
+    coverage = card.coverage
+    lines.append("<h3>Coverage confidence</h3>")
+    lines.append(
+        f"<p><strong>{_h(coverage.level)}</strong> ({coverage.score}/100). {_h(coverage.statement)}</p>"
+    )
+    if coverage.gaps:
+        lines.append('<ul class="limits">')
+        for gap in coverage.gaps:
+            lines.append(f"<li>{_h(gap)}</li>")
+        lines.append("</ul>")
+    lines.append("<h3>Facts and judgments</h3>")
+    fact_rows = [
+        [_h(fact.statement), _h(fact.source), _h(", ".join(fact.evidence[:3]) or "-")]
+        for fact in card.facts
+    ]
+    lines.append("<p><strong>Facts: source-backed observations.</strong></p>")
+    lines.append(_html_table(["Observation", "Source", "Evidence"], fact_rows, compact=True))
+    lines.append("<p><strong>Judgments: interpreted assessments.</strong></p>")
+    if card.judgments:
+        judgment_rows = [
+            [
+                _h(judgment.kind.replace("_", " ")),
+                _h(judgment.statement),
+                _h(judgment.confidence),
+                _h(", ".join(judgment.evidence[:3]) or "-"),
+            ]
+            for judgment in card.judgments
+        ]
+        lines.append(
+            _html_table(["Kind", "Assessment", "Confidence", "Evidence"], judgment_rows, compact=True)
+        )
+    else:
+        lines.append("<p>No separate architecture judgment was produced.</p>")
+    lines.append("</section>")
+    return lines
+
+
 def render_security_html(report: SecurityReport) -> str:
     """Render a static, print-first HTML security review."""
     gate_class = {
@@ -651,8 +1033,16 @@ def render_security_html(report: SecurityReport) -> str:
         bits.append("working tree dirty")
     parts.append(f'<p class="subtitle">{" | ".join(bits)}</p>')
     parts.append(
-        f'<div class="verdict {gate_class}">{_h(report.gate.verdict)}'
+        f'<div class="verdict {gate_class}">CI gate: {_h(report.gate.verdict)}'
         f"<small>{_h(report.gate.reason)}</small></div>"
+    )
+    score_class = {
+        "pass": "v-pass",
+        "fail": "v-fail",
+    }.get(report.scorecard.verdict.level, "v-info")
+    parts.append(
+        f'<div class="verdict {score_class}">Architecture security: {_h(report.scorecard.verdict.label)}'
+        f"<small>{_h(report.scorecard.verdict.statement)}</small></div>"
     )
     parts.append("</div>")
     parts.append('<div class="cover-grid">')
@@ -666,6 +1056,8 @@ def render_security_html(report: SecurityReport) -> str:
     parts.append("</div>")
     parts.append("</header>")
 
+    parts.extend(_scorecard_html(report))
+
     parts.append('<section id="summary">')
     parts.append("<h2>Executive summary</h2>")
     summary_text = _summary_sentence(report).replace("**", "").replace("`", "")
@@ -674,7 +1066,8 @@ def render_security_html(report: SecurityReport) -> str:
         f'<p class="callout">Advisory validation: <strong>{validated}</strong> finding(s) '
         f"corroborated; <strong>{known_exploited}</strong> known-exploited match(es). "
         f"Risk index formula: <code>{_h(report.risk.formula)}</code>. "
-                 "This is a prioritization aid, not a CVSS score or exploitability proof.</p>")
+                 "This is a prioritization aid, not a CVSS score; see the exploitability triage "
+                 "for the evidence-based likelihood.</p>")
     parts.append(f"<p><strong>Detection sources.</strong> {_h(_external_summary(report))}</p>")
     severity_rows = [
         [_h(label), str(report.risk.by_severity[key])]
@@ -693,6 +1086,16 @@ def render_security_html(report: SecurityReport) -> str:
             for category, count in sorted(report.risk.by_category.items())
         ]
         parts.append(_html_table(["Category", "New findings"], category_rows, compact=True))
+    exploitability_rows = [
+        [_h(level.title()), str(report.exploitability["by_level"][level])]
+        for level in ("likely", "plausible", "unlikely", "informational")
+    ]
+    parts.append(_html_table(["Exploitability", "New findings"], exploitability_rows, compact=True))
+    parts.append(
+        '<p class="callout">Exploitability combines impact class, evidence provenance, reachability, '
+        "mitigation, deployment context, and confidence. It is a triage aid, not a proof of "
+        "exploitability.</p>"
+    )
     if report.gate.threshold:
         parts.append(
             f'<p class="callout">CI gate: new findings at or above '
@@ -728,6 +1131,21 @@ def render_security_html(report: SecurityReport) -> str:
         f"<strong>{len(surface.external_dependencies)}</strong> external dependency name(s), "
         f"<strong>{len(surface.infrastructure)}</strong> infrastructure artifact(s).</p>"
     )
+    runtime = report.runtime
+    if runtime:
+        runtime_sources = ", ".join(
+            _h(source) for source in runtime.get("sources") or []
+        ) or "DAST"
+        parts.append(
+            f"<p><strong>Runtime evidence</strong> from {runtime_sources}: "
+            f"<strong>{int(runtime.get('requests') or 0)}</strong> request(s), "
+            f"<strong>{int(runtime.get('matched_requests') or 0)}</strong> matched to "
+            f"<strong>{int(runtime.get('endpoints_observed') or 0)}</strong> of "
+            f"<strong>{int(runtime.get('endpoints_total') or 0)}</strong> endpoint(s); "
+            f"<strong>{int(runtime.get('confirmed_findings') or 0)}</strong> runtime-confirmed "
+            f"finding(s), <strong>{int(runtime.get('runtime_only_count') or 0)}</strong> "
+            f"runtime-only endpoint(s).</p>"
+        )
     if surface.risky_infrastructure:
         parts.append(
             '<p class="callout"><strong>Risky infrastructure markers.</strong> '
@@ -746,17 +1164,26 @@ def render_security_html(report: SecurityReport) -> str:
                 if endpoint.path and endpoint.line
                 else "-"
             )
+            if endpoint.runtime_requests:
+                runtime_text = f"{endpoint.runtime_requests} request(s)"
+                if endpoint.runtime_sources:
+                    runtime_text += f" ({', '.join(endpoint.runtime_sources)})"
+            else:
+                runtime_text = "-"
             rows.append(
                 [
                     f"<code>{_h(endpoint.qualname)}</code>",
                     _h(", ".join(endpoint.routes) or "-"),
                     "yes" if endpoint.authenticated else "not detected",
+                    _h(runtime_text),
                     ref,
                 ]
             )
         if len(surface.endpoints) > 40:
-            rows.append([f"... {len(surface.endpoints) - 40} more", "", "", ""])
-        parts.append(_html_table(["Endpoint", "Routes", "Auth marker", "Source"], rows))
+            rows.append([f"... {len(surface.endpoints) - 40} more", "", "", "", ""])
+        parts.append(
+            _html_table(["Endpoint", "Routes", "Auth marker", "Runtime evidence", "Source"], rows)
+        )
     if surface.external_dependencies:
         shown = ", ".join(f"<code>{_h(name)}</code>" for name in surface.external_dependencies[:24])
         suffix = (
@@ -861,7 +1288,7 @@ def render_security_html(report: SecurityReport) -> str:
         ["Security analysis", "enabled" if coverage["security_enabled"] else "disabled"],
         ["Files discovered / skipped", f"{coverage['files_discovered']} / {coverage['files_skipped']}"],
         [
-            "Python / Java / C#+JS+TS+PHP+Go / IaC files",
+            "Python / Java / polyglot / IaC files",
             f"{coverage['python_files']} / {coverage['java_files']} / "
             f"{coverage.get('polyglot_files', 0)} / {coverage['iac_files']}",
         ],

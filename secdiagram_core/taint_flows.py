@@ -72,6 +72,13 @@ class TaintFlow:
     def interprocedural(self) -> bool:
         return len(set(self.node_path)) > 1
 
+    @property
+    def has_source_and_sink(self) -> bool:
+        return (
+            len(self.hops) >= 2 and self.hops[0].role == "source"
+            and self.hops[-1].role == "sink"
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "finding_id": self.finding.id,
@@ -123,11 +130,17 @@ class _NodeLocator:
 def _hops_from_metadata(finding: Finding) -> list[FlowHop]:
     hops: list[FlowHop] = []
     for raw in (finding.metadata or {}).get("flow") or []:
+        if not isinstance(raw, dict):
+            continue
         ref = str(raw.get("loc", ""))
         path, _, line = ref.rpartition(":")
-        if not path or not line.isdigit():
+        if not path or not line.isdecimal() or len(line) > 10 or int(line) < 1:
             continue
-        hops.append(FlowHop(Loc(path, int(line)), raw.get("node"), str(raw.get("role", "propagation"))))
+        node_id = raw.get("node")
+        hops.append(FlowHop(
+            Loc(path, int(line)), node_id if isinstance(node_id, str) else None,
+            str(raw.get("role", "propagation")),
+        ))
     return hops
 
 
@@ -159,10 +172,13 @@ def build_taint_flows(graph: Graph, *, deduplicate: bool = True) -> list[TaintFl
     seen: set[tuple[str, str, tuple[str, ...]]] = set()
     for finding in graph.sorted_findings():
         hops = _hops_from_metadata(finding)
-        if not hops and len(finding.trace) >= 2:
+        if (len(hops) < 2 or hops[0].role != "source" or hops[-1].role != "sink") and len(finding.trace) >= 2:
             hops = _hops_from_trace(finding, locator)
-        # A single hop is still a flow when source and sink share a line
-        # (e.g. ``Redirect(returnUrl)`` on a request parameter).
+        if (
+            len(hops) == 1 and hops[0].role == "source" and finding.metadata.get("tainted")
+            and finding.evidence and hops[0].loc.ref == finding.evidence[0].ref
+        ):
+            hops.append(FlowHop(finding.evidence[0], finding.node_id or hops[0].node_id, "sink"))
         if not hops:
             continue
         flow = TaintFlow(finding=finding, hops=hops)
@@ -187,13 +203,13 @@ def build_taint_flows(graph: Graph, *, deduplicate: bool = True) -> list[TaintFl
 
 def annotate_flows(graph: Graph) -> list[TaintFlow]:
     """Attach ``metadata["flow"]`` to every tainted finding and summarize in meta."""
-    flows = build_taint_flows(graph)
+    flows = build_taint_flows(graph, deduplicate=False)
     for flow in flows:
-        if not (flow.finding.metadata or {}).get("flow"):
-            flow.finding.metadata["flow"] = [
-                {"loc": hop.loc.ref, "node": hop.node_id, "role": hop.role} for hop in flow.hops
-            ]
+        flow.finding.metadata["flow"] = [
+            {"loc": hop.loc.ref, "node": hop.node_id, "role": hop.role} for hop in flow.hops
+        ]
         flow.finding.metadata["interprocedural"] = flow.interprocedural
+    flows = build_taint_flows(graph)
     entry_nodes = {flow.node_path[0] for flow in flows if flow.node_path}
     graph.meta["taint_flows"] = {
         "count": len(flows),
@@ -233,6 +249,10 @@ EXPOSURE_BADGES = {
     "public": "PUBLIC - no auth",
     "unknown": "auth not detected",
     "authenticated": "authenticated",
+    "privileged": "authenticated",
+    "sensitive_data": "credential material",
+    "internal_high_impact": "internal high impact",
+    "isolated": "isolated",
     "local": "local entry",
     "internal": "internal",
 }

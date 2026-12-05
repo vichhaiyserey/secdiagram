@@ -13,6 +13,13 @@ from typing import Any
 from .advisories import apply_advisories, load_advisories
 from .ast_index import index_repo
 from .cache import IndexCache
+from .credentials import combine_credential_occurrences
+from .dast_reports import RuntimeObservation, correlate_runtime, load_dast_reports
+from .dependency_correlation import correlate
+from .dependency_graph import add_inventory
+from .dependency_inventory import pub_inventory
+from .dependency_reports import import_reports
+from .dependency_versions import apply_pub_ranges
 from .discover import RepoInfo, discover
 from .external_reports import load_external_reports
 from .features import assign_features
@@ -31,6 +38,7 @@ from .resolver import Resolver
 from .risk import score_findings
 from .sca import build_dependency_reachability, check_package_reachable
 from .security import analyze as analyze_security
+from .swift_ios import index_ios
 from .taint_flows import annotate_flows
 from .threat_model import build_threat_model, summarize_threat_model
 
@@ -51,6 +59,7 @@ LANGUAGE_BY_SUFFIX = {
     ".rb": "ruby",
     ".php": "php",
     ".rs": "rust",
+    ".dart": "dart",
     ".c": "c",
     ".h": "c",
     ".cpp": "cpp",
@@ -59,7 +68,7 @@ LANGUAGE_BY_SUFFIX = {
     ".swift": "swift",
 }
 
-SECURITY_LANGUAGES = ("csharp", "go", "java", "javascript", "php", "python", "typescript")
+SECURITY_LANGUAGES = ("csharp", "dart", "go", "java", "javascript", "php", "python", "rust", "swift", "typescript")
 
 
 @dataclass(slots=True)
@@ -71,7 +80,12 @@ class AnalysisConfig:
     max_nodes: int = 2000
     security: bool = True
     sonarqube_report: Path | None = None
+    trivy_report: Path | None = None
+    sbom: Path | None = None
+    verified_dependency_reports: dict[str, dict[str, Any]] | None = None
     xray_report: Path | None = None
+    zap_report: Path | None = None
+    nuclei_report: Path | None = None
     advisory_dbs: list[Path] = field(default_factory=list)
     jobs: int = 0
     cache_dir: Path | None = None
@@ -80,6 +94,7 @@ class AnalysisConfig:
     max_file_bytes: int = 2 * 1024 * 1024
     max_total_bytes: int = 64 * 1024 * 1024
     progress: Callable[[str], None] | None = None
+    guard: Any = None  # limits.ResourceGuard | None (typed loosely to avoid an import cycle)
 
 
 @dataclass(slots=True)
@@ -236,6 +251,8 @@ def _disambiguate_plugin_findings(
 
 def run_analysis(config: AnalysisConfig) -> AnalysisResult:
     def stage(name: str) -> None:
+        if config.guard is not None:
+            config.guard.check()
         if config.progress is not None:
             config.progress(name)
 
@@ -269,6 +286,12 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
 
     if polyglot_index.files:
         build_polyglot_graph(graph, polyglot_index)
+    ios_findings = index_ios(repo.root, repo.rel_files, polyglot_index, graph, security=config.security)
+
+    packages, dependency_warnings = pub_inventory(repo.root, repo.rel_files)
+    add_inventory(graph, packages)
+    if dependency_warnings:
+        graph.meta["dependency_inventory_warnings"] = dependency_warnings
 
     plugin_errors: list[dict[str, str]] = []
     for custom_indexer in sorted(get_registered_indexers(), key=lambda item: str(item.name)):
@@ -282,7 +305,10 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             plugin_errors.append(_plugin_error("indexer", custom_indexer.name, exc, repo.root))
 
     stage("threat analysis")
-    findings: list[Finding] = []
+    findings: list[Finding] = list(ios_findings)
+    runtime_observations: list[RuntimeObservation] = []
+    runtime_summaries: list[dict[str, Any]] = []
+    dependency_findings: list[Finding] = []
     if config.security:
         findings.extend(analyze_iac(graph, repo))
         findings.extend(analyze_security(graph, indexes, resolver, repo.root, repo.rel_files))
@@ -298,6 +324,13 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
                 plugin_errors.append(_plugin_error("security_provider", custom_provider.name, exc, repo.root))
                 continue
             findings.extend(_disambiguate_plugin_findings(custom_provider.name, provider_findings, findings))
+        runtime_findings, runtime_observations, runtime_summaries = load_dast_reports(
+            repo.root,
+            repo.rel_files,
+            config.zap_report,
+            config.nuclei_report,
+        )
+        findings.extend(runtime_findings)
         external, external_summaries = load_external_reports(
             repo.root,
             repo.rel_files,
@@ -305,29 +338,52 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             config.xray_report,
         )
         findings.extend(external)
-        if external_summaries:
-            graph.meta["external_reports"] = external_summaries
+        dependency_findings = import_reports(
+            graph, config.trivy_report, config.sbom, config.verified_dependency_reports,
+        )
+
+
+        report_summaries = sorted(
+            list(external_summaries) + list(runtime_summaries),
+            key=lambda item: (str(item.get("source") or ""), str(item.get("file") or "")),
+        )
+        report_files = {item["source"]: item["file"] for item in report_summaries}
+        for finding in [*runtime_findings, *external]:
+            finding.metadata.setdefault("report", report_files.get(finding.source))
+        if report_summaries:
+            graph.meta["external_reports"] = report_summaries
+        if runtime_summaries:
+            graph.meta["runtime_reports"] = list(runtime_summaries)
     merged: dict[str, Finding] = {}
     for finding in findings:
         merged.setdefault(finding.id, finding)
-    graph.findings = list(merged.values())
+    graph.findings = combine_credential_occurrences(list(merged.values()))
     if plugin_errors:
         graph.meta["plugin_errors"] = plugin_errors
     annotate_flows(graph)
-    if config.advisory_dbs:
-        advisory_index, advisory_summaries = load_advisories(config.advisory_dbs)
-        validated = apply_advisories(graph.findings, advisory_index)
+    if runtime_summaries:
+        graph.meta["runtime_analysis"] = correlate_runtime(graph, runtime_observations)
+    verified_advisory = (config.verified_dependency_reports or {}).get("advisory")
+    if config.advisory_dbs or verified_advisory is not None:
+        osv_records: list[Any] = []
+        advisory_index, advisory_summaries = load_advisories(
+            config.advisory_dbs, osv_records=osv_records, verified_document=verified_advisory,
+        )
+        apply_pub_ranges(dependency_findings, osv_records)
+        validated = apply_advisories([*graph.findings, *dependency_findings], advisory_index)
         graph.meta["advisory_sources"] = advisory_summaries
         graph.meta["advisory_validated_findings"] = validated
-    # Rank by risk last, once flows and exploit intelligence (KEV) are known.
-    score_findings(graph)
-    summarize_threat_model(graph, build_threat_model(graph))
+    graph.findings.extend(dependency_findings)
+    correlate(graph, polyglot_index, dependency_findings)
     graph.edges = [
         edge
         for edge in graph.edges
         if edge.confidence >= config.min_confidence or edge.kind in {"contains", "imports"}
     ]
     assign_features(graph)
+    # Rank after graph filtering so context references match the exported graph.
+    score_findings(graph)
+    summarize_threat_model(graph, build_threat_model(graph))
 
     parse_errors = sorted(path for path, index in indexes.items() if index.error)
     diagnostics = [
@@ -335,6 +391,12 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
                    "Check syntax and the running Python version; use --exclude to omit this file.")
         for path in parse_errors
     ]
+    for path, pf in sorted(polyglot_index.files.items()):
+        for message in pf.diagnostics:
+            diagnostics.append(diagnostic(
+                "polyglot_scan_limit", path, message,
+                "Partial lexical analysis; simplify the declaration or review the omitted source manually.",
+            ))
     for module, paths in sorted(builder.stats.duplicate_modules.items()):
         diagnostics.append(diagnostic(
             "ambiguous_layout", ", ".join(sorted(paths)), f"Multiple files resolve to module {module}",
@@ -344,14 +406,12 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         if not path.startswith(("path filter:", "ignored directory:")):
             diagnostics.append(diagnostic("skipped_path", path, "Path was not analyzed", "Review the skip reason and adjust permissions or scan limits."))
     languages: dict[str, int] = {}
+    source_paths: dict[str, list[str]] = {}
     for rel in repo.rel_files:
-        name = rel.rsplit("/", 1)[-1]
-        if "." not in name:
-            continue
-        suffix = "." + name.rsplit(".", 1)[-1].lower()
-        language = LANGUAGE_BY_SUFFIX.get(suffix)
+        language = LANGUAGE_BY_SUFFIX.get(Path(rel).suffix.lower())
         if language:
             languages[language] = languages.get(language, 0) + 1
+            source_paths.setdefault(language, []).append(rel)
     languages = dict(sorted(languages.items()))
     parsed_paths = {path for path, index in indexes.items() if not index.error}
     parsed_paths.update(java_index.files)
@@ -361,7 +421,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         if language and rel not in parsed_paths and rel not in parse_errors:
             diagnostics.append(diagnostic(
                 "not_parsed", rel, f"No architecture index produced for {language} source",
-                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP and Go; check file size and syntax or supply an indexer plugin.",
+                "Built-in indexers cover Python, Java, C#, JavaScript/TypeScript, PHP, Go, Dart, Rust and Swift; check file size and syntax or supply an indexer plugin.",
             ))
     if not parsed_paths:
         diagnostics.append(diagnostic("empty_project", ".", "No supported source files were parsed",
@@ -405,6 +465,24 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             "exclude": sorted(config.exclude),
             "min_confidence": config.min_confidence,
             "analysis": {
+                "graph_validation_errors": graph.validation_errors(),
+                "coverage": {
+                    "scope": "discovered_source_files",
+                    "security_enabled": config.security,
+                    "by_language": {
+                        language: {
+                            "discovered": len(paths),
+                            "indexed": sum(path in parsed_paths for path in paths),
+                            "unindexed": sorted(set(paths) - parsed_paths),
+                            "partial": sorted(
+                                path for path in paths
+                                if path in polyglot_index.files and polyglot_index.files[path].diagnostics
+                            ),
+                            "security_supported": language in SECURITY_LANGUAGES,
+                        }
+                        for language, paths in sorted(source_paths.items())
+                    },
+                },
                 "unresolved_count": graph.meta.get("unresolved_count", 0),
                 "truncated": graph.meta.get("truncated", False),
                 "dropped_nodes": graph.meta.get("dropped_nodes", 0),
@@ -419,6 +497,9 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         cache_stats["java"] = java_cache.summary()
 
     dependency_usage = build_dependency_reachability(graph, indexes, java_index)
+
+    if config.guard is not None:
+        config.guard.check()
 
     return AnalysisResult(
         repo=repo,
@@ -442,7 +523,11 @@ def analyze(
     max_nodes: int = 2000,
     security: bool = True,
     sonarqube_report: Path | None = None,
+    trivy_report: Path | None = None,
+    sbom: Path | None = None,
     xray_report: Path | None = None,
+    zap_report: Path | None = None,
+    nuclei_report: Path | None = None,
     advisory_dbs: list[Path] | None = None,
     jobs: int = 0,
     cache_dir: Path | None = None,
@@ -462,6 +547,10 @@ def analyze(
         security=security,
         sonarqube_report=sonarqube_report,
         xray_report=xray_report,
+        trivy_report=trivy_report,
+        sbom=sbom,
+        zap_report=zap_report,
+        nuclei_report=nuclei_report,
         advisory_dbs=advisory_dbs or [],
         jobs=jobs,
         cache_dir=cache_dir,

@@ -192,12 +192,15 @@ def attach_threat_records(graph: Graph, threats: list[Threat]) -> None:
                     "finding_ids": [finding.id],
                     "severity": finding.severity,
                     "confidence": round(max(0.0, min(1.0, finding.confidence)), 2),
-                    "exploitability": "static-flow" if flow else "unverified",
+                    "exploitability": finding.exploitability
+                    or ("static-flow" if flow else "unverified"),
+                    "exploitability_score": round(float(finding.exploitability_score), 2),
                     "priority": risk.get("priority"),
                     "risk_score": risk.get("score", 0.0),
                     "components": sorted(components),
                     "affected_assets": assets,
                     "data_flows": data_flows,
+                    "application_context": finding.metadata.get("application_context"),
                     "evidence": locations,
                     "facts": facts,
                     "assessment": f"Potential {threat.title.lower()}; confirm the rule's preconditions and actual impact.",
@@ -309,6 +312,7 @@ def build_threat_snapshot(graph: Graph, threats: list[Threat]) -> dict[str, Any]
             "dirty": graph.meta.get("dirty"),
         },
         "analysis": threat_analysis_context(graph),
+        "application": graph.meta.get("application", {}),
         "unrepresented_findings": sorted(f.id for f in active if f.id not in represented),
         "coverage": [
             {
@@ -441,7 +445,7 @@ def validate_snapshot(payload: Any) -> None:
         counts[record["catalog_id"]] += 1
         if record["severity"] not in {"critical", "high", "medium", "low", "info"} or record[
             "exploitability"
-        ] not in {"unverified", "static-flow"}:
+        ] not in {"unverified", "static-flow", "likely", "plausible", "unlikely", "informational"}:
             raise ValueError("invalid severity or exploitability")
         for field in ("confidence", "risk_score"):
             value = record.get(field)

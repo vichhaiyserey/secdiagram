@@ -21,8 +21,9 @@
     </div>
     <nav aria-label="Studio sections">
       <div id="nav" role="tablist">
-        <button class="navbtn active" id="tab-dashboard" role="tab" aria-selected="true" aria-controls="view-dashboard" tabindex="0" data-view="dashboard"><span aria-hidden="true">01</span>Overview</button>
+        <button class="navbtn" id="tab-dashboard" role="tab" aria-selected="false" aria-controls="view-dashboard" tabindex="-1" data-view="dashboard"><span aria-hidden="true">01</span>Overview</button>
         <button class="navbtn" id="tab-diagram" role="tab" aria-selected="false" aria-controls="view-diagram" tabindex="-1" data-view="diagram"><span aria-hidden="true">02</span>Diagram</button>
+        <button class="navbtn active" id="tab-investigation" role="tab" aria-selected="true" aria-controls="view-investigation" tabindex="0" data-view="investigation">Investigate</button>
         <button class="navbtn" id="tab-pipeline" role="tab" aria-selected="false" aria-controls="view-pipeline" tabindex="-1" data-view="pipeline"><span aria-hidden="true">03</span>SDLC</button>
         <button class="navbtn" id="tab-ai" role="tab" aria-selected="false" aria-controls="view-ai" tabindex="-1" data-view="ai"><span aria-hidden="true">04</span>AI review</button>
         <button class="navbtn" id="tab-installer" role="tab" aria-selected="false" aria-controls="view-installer" tabindex="-1" data-view="installer"><span aria-hidden="true">05</span>Installer</button>
@@ -38,8 +39,8 @@
   <main id="main" tabindex="-1">
     <header class="topbar">
       <div>
-        <h1 id="view-title">Overview</h1>
-        <p id="view-sub" class="muted">Deterministic architecture intelligence for this repository.</p>
+        <h1 id="view-title">Investigate findings</h1>
+        <p id="view-sub" class="muted">Review scan evidence, record decisions, and export the assessment.</p>
       </div>
       <div class="top-actions">
         <button id="rescan" class="btn">Rescan</button>
@@ -47,7 +48,7 @@
       </div>
     </header>
 
-    <section class="view active" id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" tabindex="0">
+    <section class="view" id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" tabindex="0">
       <p class="panel-status muted" id="dashboard-status">Loading repository summary…</p>
       <div class="grid stats" aria-label="Repository summary">
         <article class="card"><div class="k">Nodes</div><div class="v" id="stat-nodes">-</div><div class="s">parsed components</div></article>
@@ -71,6 +72,9 @@
         <article class="card">
           <div class="card-head"><h2>Artifacts</h2><span class="muted">.secdiagram/</span></div>
           <div id="artifact-list" class="chips"></div>
+          <div class="card-head" style="margin-top:12px"><h2>Languages</h2></div>
+          <div id="lang-list" class="chips" aria-label="Detected languages"></div>
+          <div id="swift-overview" class="note" hidden></div>
         </article>
         <article class="card">
           <div class="card-head"><h2>Quick actions</h2></div>
@@ -125,10 +129,57 @@
               <strong>Components</strong>
               <input id="node-filter" type="search" placeholder="Filter nodes" aria-label="Filter nodes">
             </div>
+            <p class="muted" id="node-count" role="status" aria-live="polite">Components load with the diagram.</p>
             <div id="node-list" class="node-list" role="region" aria-label="Diagram components" tabindex="0"></div>
           </aside>
         </div>
         <pre id="mermaid-source" class="code hidden" role="region" aria-label="Mermaid source" tabindex="0"></pre>
+      </div>
+    </section>
+
+    <section class="view active" id="view-investigation" role="tabpanel" aria-labelledby="tab-investigation" tabindex="0">
+      <div class="card">
+        <div class="card-head wrap">
+          <h2>Security assessment</h2>
+          <div class="toolbar">
+            <a class="btn" href="/api/v1/studio/investigations?report=md" download="assessment.md">Download Markdown</a>
+            <a class="btn" href="/api/v1/studio/investigations?report=json" download="assessment.json">Download JSON</a>
+          </div>
+        </div>
+        <p class="panel-status muted" id="investigation-status" role="status" aria-live="polite"></p>
+        <div class="investigation-workspace">
+          <aside aria-label="Finding queue">
+            <form class="toolbar" id="investigation-search">
+              <label for="investigation-query" id="investigation-query-label">Filter findings</label>
+              <input id="investigation-query" type="search" maxlength="200" placeholder="Title, severity, or status" aria-labelledby="investigation-query-label">
+              <button class="btn">Search</button>
+            </form>
+            <label for="investigation-scope">Show</label>
+            <select id="investigation-scope" aria-label="Finding queue scope">
+              <option value="active">Active findings</option>
+              <option value="dismissed">Dismissed and historical</option>
+              <option value="all">All findings</option>
+            </select>
+            <div class="node-list investigation-list" id="investigation-list"></div>
+            <div class="toolbar">
+              <button class="btn" id="investigation-prev" disabled>Previous</button>
+              <button class="btn" id="investigation-next" disabled>Next</button>
+            </div>
+          </aside>
+          <section aria-label="Application architecture" class="investigation-canvas">
+            <div class="toolbar">
+              <button class="btn" id="investigation-reset-diagram">Overview</button>
+              <button class="btn" id="investigation-zoom-out" aria-label="Zoom out">−</button>
+              <button class="btn" id="investigation-zoom-in" aria-label="Zoom in">+</button>
+              <a class="btn" id="investigation-svg-download" href="/api/v1/studio/architecture.svg" download="architecture.svg">Download SVG</a>
+            </div>
+            <p id="investigation-diagram-status" class="muted" role="status"></p>
+            <div id="investigation-diagram" class="investigation-diagram" tabindex="0"></div>
+          </section>
+          <article id="investigation-detail" aria-label="Finding investigation">
+            <p class="muted">Select a finding to review its evidence and record a disposition.</p>
+          </article>
+        </div>
       </div>
     </section>
 

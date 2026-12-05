@@ -17,6 +17,7 @@ const DETAIL_LABELS = {
 const VIEW_META = {
   dashboard: ["Overview", "Deterministic architecture intelligence for this repository."],
   diagram: ["Diagram studio", "Render, edit, and persist diagram overrides without touching the analysis."],
+  investigation: ["Investigate findings", "Review scan evidence, record decisions, and export the assessment."],
   pipeline: ["Agentic SDLC", "Move evidence between phases and gate the final handoff."],
   ai: ["AI review", "Ask a local Ollama model or an OpenAI-compatible endpoint for an evidence-grounded review."],
   installer: ["AI skill installer", "Inspect the user-level Studio install and the portable agent skill."],
@@ -30,9 +31,19 @@ const state = {
   overrides: { renames: {}, hidden: [], direction: null, theme: null },
   edits: { renames: {}, hidden: new Set() },
   nodes: [],
+  nodesLoaded: false,
+  nodeTotal: 0,
+  nodeLimit: 400,
+  nodeOffset: 0,
+  nodeQuery: "",
+  nodeAbort: null,
+  nodeTimer: null,
   filter: "",
   installer: null,
   renderUrl: null,
+  renderAbort: null,
+  diagramAbort: null,
+  sdlcDrafts: {},
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -148,9 +159,172 @@ function setView(name, options = {}) {
   if (name === "diagram") loadDiagram();
   if (name === "installer") loadInstaller();
   if (name === "pipeline") loadPipeline();
+  if (name === "investigation") {
+    void loadInvestigations();
+    void loadInvestigationDiagram();
+  }
 }
 
-async function loadCore() {
+const investigationApi = "/api/v1/studio/investigations";
+let investigationOffset = 0;
+let investigationSelection = "";
+let investigationQueueRequest = 0;
+let investigationDetailRequest = 0;
+let investigationDiagramRequest = 0;
+let investigationComponent = "";
+let investigationScale = 1;
+
+function zoomInvestigationDiagram(delta) {
+  investigationScale = Math.max(0.75, Math.min(2.5, investigationScale + delta));
+  const svg = $("#investigation-diagram svg");
+  if (svg) svg.style.width = `${investigationScale * 100}%`;
+}
+
+async function loadInvestigationDiagram(finding = "") {
+  const request = ++investigationDiagramRequest;
+  const url = `/api/v1/studio/architecture.svg?${new URLSearchParams({
+    component: investigationComponent, finding,
+  })}`;
+  $("#investigation-svg-download").href = url;
+  try {
+    const markup = await api(url);
+    if (request !== investigationDiagramRequest) return;
+    const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+    if (svg.localName !== "svg") throw new Error("Architecture SVG unavailable.");
+    $("#investigation-diagram").replaceChildren(document.importNode(svg, true));
+    zoomInvestigationDiagram(0);
+    setPanelStatus("investigation-diagram-status",
+      investigationComponent ? "Finding queue filtered to this component." :
+        finding ? "Showing components related to the selected finding." : "Select a component to filter findings.");
+  } catch (error) {
+    if (request === investigationDiagramRequest) setPanelStatus("investigation-diagram-status", error.message, true);
+  }
+}
+
+async function loadInvestigations() {
+  const request = ++investigationQueueRequest;
+  const query = new URLSearchParams({
+    offset: String(investigationOffset), q: $("#investigation-query").value.trim(),
+    component: investigationComponent, scope: $("#investigation-scope").value,
+  });
+  try {
+    const result = await api(`${investigationApi}?${query}`);
+    if (request !== investigationQueueRequest) return;
+    $("#investigation-list").replaceChildren(...result.items.map((item) => el("button", {
+      class: "btn", type: "button", "aria-pressed": String(item.id === investigationSelection),
+      text: `${item.title} · ${item.severity} · ${formatStatus(item.status)}${item.tier ? " · " + formatStatus(item.tier) : ""}${item.current ? "" : " · historical"}`,
+      onclick: () => selectInvestigation(item.id),
+    })));
+    $("#investigation-prev").disabled = investigationOffset === 0;
+    $("#investigation-next").disabled = investigationOffset + result.items.length >= result.total;
+    setPanelStatus("investigation-status", `${result.total} matching findings`);
+  } catch (error) {
+    if (request === investigationQueueRequest) setPanelStatus("investigation-status", error.message, true);
+  }
+}
+
+async function selectInvestigation(id) {
+  investigationSelection = id;
+  const request = ++investigationDetailRequest;
+  setBusy("#investigation-detail", true);
+  try {
+    const view = await api(`${investigationApi}?id=${encodeURIComponent(id)}`);
+    if (request === investigationDetailRequest) {
+      renderInvestigation(view);
+      void loadInvestigationDiagram(view.current ? id : "");
+    }
+    void loadInvestigations();
+  } catch (error) {
+    if (request === investigationDetailRequest) setPanelStatus("investigation-status", error.message, true);
+  } finally {
+    if (request === investigationDetailRequest) setBusy("#investigation-detail", false);
+  }
+}
+
+function renderInvestigation(view) {
+  const basis = view.current || view.recorded;
+  const panel = $("#investigation-detail");
+  const status = el("p", { role: "status", "aria-live": "polite" });
+  const refs = basis.evidence.map((ref) => {
+    const checkbox = el("input", { type: "checkbox", value: ref });
+    return el("label", {}, checkbox, el("code", { text: ref }));
+  });
+  const evidence = el("fieldset", { class: "investigation-evidence" },
+    el("legend", { text: "Evidence references" }),
+    refs.length ? refs : el("p", { class: "muted", text: "No source locations were recorded." }));
+  const history = el("ol", {}, ...view.history.map((event) => el("li", {},
+    el("strong", { text: `${formatStatus(event.to)} · ${event.actor}` }),
+    el("p", { text: `${event.time} · ${event.note}` }),
+    el("p", { class: "muted", text: event.evidence.join(", ") }))));
+  panel.replaceChildren(
+    el("h2", { text: basis.title }),
+    el("p", { class: "muted", text: [basis.severity, formatStatus(view.status),
+      basis.risk?.priority ? `${basis.risk.priority} · ${basis.risk.score}/10` : ""].filter(Boolean).join(" · ") }),
+    view.stale ? el("p", { class: "note", text: "Recorded evidence differs from the current scan or the finding is absent." }) : null,
+    view.read_only ? el("p", { class: "note", text: "This Studio session is read-only. Open a writable session to record a decision." }) : null,
+    basis.credential_triage ? el("p", { class: "note", text:
+      `${formatStatus(basis.credential_triage.tier)}. ${basis.credential_triage.reason}` }) : null,
+    el("p", { text: basis.recommendation || "" }),
+    el("ul", {}, ...(basis.routes || []).map((route) => el("li", {
+      text: `${route.method} ${route.path} · ${route.authentication} auth`,
+    })), ...(basis.assets || []).map((asset) => el("li", { text: `${asset.kind} · ${asset.name}` }))),
+    basis.flow?.hops?.length ? el("details", {}, el("summary", { text: "Recorded data flow" }),
+      el("ol", {}, ...basis.flow.hops.map((hop) => el("li", {
+        text: `${hop.role} · ${hop.location.path}:${hop.location.line}`,
+      })))) : null,
+    el("h3", { text: "Investigation playbook" }),
+    el("ol", {}, ...view.playbook.map((step) => el("li", { text: step }))),
+    evidence, status,
+  );
+  if (!view.read_only) {
+    const disposition = el("select", { "aria-label": "Next finding status" }, ...view.transitions.map((next) =>
+      el("option", { value: next, text: next === view.status ? "Add investigation note" : formatStatus(next) })));
+    const note = el("textarea", { "aria-label": "Investigation note", maxlength: "4000", required: "", rows: "4" });
+    const save = el("button", { class: "btn primary", text: "Save decision" });
+    panel.append(el("form", { class: "form", onsubmit: async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        await api(investigationApi, { method: "POST", body: {
+          id: view.id, revision: view.revision, fingerprint: basis.fingerprint, status: disposition.value,
+          note: note.value, evidence: $$("input:checked", evidence).map((checkbox) => checkbox.value),
+        } });
+        if (investigationSelection === view.id) {
+          investigationOffset = 0;
+          await selectInvestigation(view.id);
+          toast("Decision saved");
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        save.disabled = false;
+      }
+    } }, el("p", { class: "note", text: "For a false positive, select the evidence, explain why it is harmless, and save. Find it again under Dismissed and historical to reopen it." }),
+    disposition, note, save));
+  }
+  if (view.current && basis.evidence.length) {
+    const draft = el("pre", { class: "code hidden", tabindex: "0", "aria-label": "AI investigation draft" });
+    const button = el("button", { class: "btn", text: "Draft with local Ollama", onclick: async () => {
+      button.disabled = true;
+      draft.classList.remove("hidden");
+      draft.textContent = "Generating a draft from the displayed evidence…";
+      try {
+        const result = await api(`${investigationApi}/draft`, {
+          method: "POST", body: { id: view.id, fingerprint: basis.fingerprint },
+        });
+        draft.textContent = `Draft for human review\n\n${result.draft}`;
+      } catch (error) {
+        draft.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    } });
+    panel.append(button, draft);
+  }
+  panel.append(el("h3", { text: "Decision history" }), history);
+}
+
+async function loadCore(options = {}) {
   setBusy("#view-dashboard", true);
   setPanelStatus("dashboard-status", "Loading repository summary…");
   const results = await Promise.allSettled([
@@ -158,9 +332,8 @@ async function loadCore() {
     api("/api/v1/summary"),
     api("/api/v1/studio/sdlc"),
     api("/api/v1/studio/overrides"),
-    api("/api/v1/studio/nodes"),
   ]);
-  const [health, summary, sdlc, overrides, nodes] = results;
+  const [health, summary, sdlc, overrides] = results;
   const pill = $("#health");
   if (health.status === "fulfilled") {
     pill.textContent = `online · v${health.value.version}`;
@@ -192,19 +365,64 @@ async function loadCore() {
   }
   if (overrides.status === "fulfilled") {
     state.overrides = overrides.value.overrides || state.overrides;
-    syncEditsFromOverrides();
+    if (!options.preserveDrafts || !hasUnsavedDiagram()) syncEditsFromOverrides();
   } else {
     setPanelStatus("diagram-status", `Overrides unavailable: ${failureMessage(overrides)}`, true);
   }
-  if (nodes.status === "fulfilled") {
-    state.nodes = nodes.value.nodes || [];
-  } else {
-    setPanelStatus("diagram-status", `Components unavailable: ${failureMessage(nodes)}`, true);
-  }
   renderDashboard();
   renderPipeline();
-  if (state.view === "diagram") loadDiagram();
+  if (state.view === "diagram") void loadDiagram();
   setBusy("#view-dashboard", false);
+}
+
+function compareKeys(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function canonicalRenames(renames) {
+  return JSON.stringify(Object.keys(renames || {}).sort(compareKeys).map((key) => [key, renames[key]]));
+}
+
+function hasUnsavedDiagram() {
+  const saved = state.overrides || {};
+  const savedHidden = JSON.stringify([...(saved.hidden || [])].sort(compareKeys));
+  const currentHidden = JSON.stringify([...state.edits.hidden].sort(compareKeys));
+  const direction = $("#direction") ? $("#direction").value || null : (saved.direction || null);
+  const theme = $("#theme") ? $("#theme").value || null : (saved.theme || null);
+  return canonicalRenames(state.edits.renames) !== canonicalRenames(saved.renames)
+    || currentHidden !== savedHidden
+    || direction !== (saved.direction || null)
+    || theme !== (saved.theme || null);
+}
+
+function hasUnsavedPhaseDrafts() {
+  return Object.values(state.sdlcDrafts).some((draft) =>
+    Boolean((draft && draft.evidence || "").trim() || (draft && draft.note || "").trim())
+  );
+}
+
+function confirmDiscardDiagram() {
+  return !hasUnsavedDiagram() || window.confirm("Discard the unsaved diagram edits?");
+}
+
+function invalidatePreview(message = "Diagram options changed. Render again to refresh the preview.") {
+  if (state.renderAbort) {
+    state.renderAbort.abort();
+    state.renderAbort = null;
+  }
+  if (state.renderUrl) {
+    URL.revokeObjectURL(state.renderUrl);
+    state.renderUrl = null;
+  }
+  const preview = $("#diagram-preview");
+  if (preview) preview.replaceChildren(el("div", { class: "placeholder", text: message }));
+  const button = $("#render-svg");
+  if (button) {
+    button.disabled = false;
+    button.textContent = "Render SVG";
+  }
+  setPanelStatus("diagram-status", message);
 }
 
 function syncEditsFromOverrides() {
@@ -265,6 +483,30 @@ function renderDashboard() {
   artifacts.replaceChildren();
   const names = ["diagram-highlevel.mmd", "diagram.mmd", "diagram-taint.mmd", "graph.json", "ARCHITECTURE.md", "THREAT_MODEL.md", "security.sarif", "vex.json", "report.html"];
   for (const name of names) artifacts.append(el("span", { class: "chip", text: name }));
+
+  const langList = $("#lang-list");
+  const swiftOverview = $("#swift-overview");
+  const swift = s?.swift;
+  swiftOverview.hidden = !swift;
+  if (swift) {
+    swiftOverview.replaceChildren(
+      el("strong", { text: "Swift / Apple platform inventory" }),
+      el("p", { text: `${swift.xcode_projects.length} Xcode projects · ${swift.packages.length} Swift packages · ${swift.dependencies.length} dependency records` }),
+      el("p", { text: swift.frameworks.join(", ") }),
+      el("p", { text: swift.localizations.length ? `Localizations: ${swift.localizations.join(", ")}` : "" }),
+    );
+  }
+  if (langList) {
+    langList.replaceChildren();
+    const langs = s && s.languages ? s.languages : {};
+    const entries = Object.entries(langs).sort((a, b) => b[1] - a[1]);
+    for (const [lang, count] of entries) {
+      langList.append(el("span", { class: "chip", text: `${lang} (${count})` }));
+    }
+    if (!entries.length) {
+      langList.append(el("span", { class: "muted", text: "No languages detected." }));
+    }
+  }
 }
 
 async function loadPipeline() {
@@ -308,19 +550,37 @@ function renderPipeline(focusPhase = null) {
   }
 
   for (const phase of state.sdlc.phases) {
+    const draft = state.sdlcDrafts[phase.phase] || {};
     const evidence = el("textarea", {
       class: "phase-evidence",
       "aria-label": `Evidence for ${phase.title}`,
       placeholder: "Evidence, e.g. graph.json or security.sarif",
       id: `evidence-${phase.phase}`,
+      oninput: (event) => {
+        const next = state.sdlcDrafts[phase.phase] || (state.sdlcDrafts[phase.phase] = {});
+        next.evidence = event.target.value;
+      },
     });
-    if (phase.note) evidence.value = phase.note;
+    evidence.value = draft.evidence || "";
+    const note = el("textarea", {
+      class: "phase-note",
+      "aria-label": `Note for ${phase.title}`,
+      placeholder: "Note or block reason",
+      id: `note-${phase.phase}`,
+      oninput: (event) => {
+        const next = state.sdlcDrafts[phase.phase] || (state.sdlcDrafts[phase.phase] = {});
+        next.note = event.target.value;
+      },
+    });
+    note.value = draft.note !== undefined ? draft.note : (phase.note || "");
     const actions = el("div", { class: "phase-actions" });
     const defs = [
       ["start", "Start", phase.status === "pending"],
       ["complete", "Complete", phase.status === "in_progress"],
       ["unblock", "Unblock", phase.status === "blocked"],
       ["block", "Block", phase.status !== "done" && phase.status !== "blocked"],
+      ["evidence", "Attach evidence", true],
+      ["note", "Save note", true],
       ["reset", "Reset", phase.status !== "pending"],
     ];
     for (const [action, label, shown] of defs) {
@@ -351,7 +611,8 @@ function renderPipeline(focusPhase = null) {
         el("p", { text: phase.description }),
         el("div", { class: "evidence", text: expected || "No expected artifacts." }),
         el("div", { class: "evidence", text: (phase.evidence || []).join("\n") || "No evidence recorded." }),
-        evidence,
+        el("label", { class: "field" }, el("span", { text: "Evidence" }), evidence),
+        el("label", { class: "field" }, el("span", { text: "Note" }), note),
         actions
       )
     );
@@ -363,20 +624,51 @@ function renderPipeline(focusPhase = null) {
 }
 
 async function phaseAction(action, phase) {
+  const evidenceInput = document.getElementById(`evidence-${phase}`);
+  const noteInput = document.getElementById(`note-${phase}`);
+  const evidence = evidenceInput ? evidenceInput.value.trim() : "";
+  const note = noteInput ? noteInput.value.trim() : "";
+  if (action === "block" && !note) {
+    setPanelStatus("pipeline-status", "A block action requires a note/reason.", true);
+    toast("Enter a block reason in the note field", true);
+    if (noteInput) noteInput.focus();
+    return;
+  }
+  if (action === "note" && !note) {
+    setPanelStatus("pipeline-status", "A note cannot be empty.", true);
+    toast("Enter a note first", true);
+    if (noteInput) noteInput.focus();
+    return;
+  }
+  if (action === "evidence" && !evidence) {
+    setPanelStatus("pipeline-status", "Evidence cannot be empty.", true);
+    toast("Enter evidence first", true);
+    if (evidenceInput) evidenceInput.focus();
+    return;
+  }
   const card = document.getElementById(`phase-${phase}`);
   if (card) {
     setBusy(card, true);
     $$("button", card).forEach((button) => { button.disabled = true; });
   }
-  const input = document.getElementById(`evidence-${phase}`);
-  const note = input ? input.value.trim() : "";
   setPanelStatus("pipeline-status", `${PHASE_TITLES[phase] || phase}: ${action} in progress…`);
   try {
     const payload = { action, phase };
-    if (action === "block") payload.note = note || "Blocked from Studio";
-    else if (note) payload.evidence = note;
+    if (action === "block") {
+      payload.note = note;
+    } else if (action === "complete") {
+      if (evidence) payload.evidence = evidence;
+      if (note) payload.note = note;
+    } else if (action === "note") {
+      payload.note = note;
+    } else if (action === "evidence") {
+      payload.evidence = evidence;
+    }
     const result = await api("/api/v1/studio/sdlc", { method: "POST", body: payload });
     state.sdlc = result.state;
+    if (["block", "complete", "evidence", "note", "reset"].includes(action)) {
+      delete state.sdlcDrafts[phase];
+    }
     renderPipeline(phase);
     renderDashboard();
     setPanelStatus("pipeline-status", `${PHASE_TITLES[phase] || phase}: ${action} completed.`);
@@ -428,42 +720,82 @@ function diagramParams() {
   return params.toString();
 }
 
+async function loadNodes(options = {}) {
+  if (!options.force && state.nodesLoaded) return null;
+  if (state.nodeAbort) state.nodeAbort.abort();
+  const controller = new AbortController();
+  state.nodeAbort = controller;
+  const params = new URLSearchParams({
+    limit: String(state.nodeLimit),
+    offset: String(state.nodeOffset),
+  });
+  if (state.nodeQuery) params.set("q", state.nodeQuery);
+  try {
+    const result = await api(`/api/v1/studio/nodes?${params}`, { signal: controller.signal });
+    if (controller.signal.aborted) return null;
+    state.nodes = result.nodes || [];
+    state.nodeTotal = Number.isFinite(result.total) ? result.total : state.nodes.length;
+    state.nodesLoaded = true;
+    renderNodeList();
+    return null;
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") return null;
+    state.nodes = [];
+    state.nodeTotal = 0;
+    state.nodesLoaded = false;
+    renderNodeList();
+    return error;
+  } finally {
+    if (!controller.signal.aborted) state.nodeAbort = null;
+  }
+}
+
 async function loadDiagram() {
   setBusy("#view-diagram", true);
   setPanelStatus("diagram-status", "Loading diagram…");
-  let nodeError = null;
-  if (!state.nodes.length || !state.summary) {
-    try {
-      const result = await api("/api/v1/studio/nodes");
-      state.nodes = result.nodes || [];
-    } catch (error) {
-      nodeError = error;
+  if (state.diagramAbort) state.diagramAbort.abort();
+  const controller = new AbortController();
+  state.diagramAbort = controller;
+  try {
+    const [nodeError, sourceResult] = await Promise.all([
+      loadNodes(),
+      api(`/api/v1/studio/diagram?${diagramParams()}`, { signal: controller.signal })
+        .then((source) => ({ source }))
+        .catch((error) => ({ error })),
+    ]);
+    if (controller.signal.aborted) return;
+    if (sourceResult.error) {
+      const message = sourceResult.error.name === "AbortError" ? "request cancelled" : sourceResult.error.message;
+      $("#mermaid-source").textContent = `Could not load diagram: ${message}`;
+      setPanelStatus("diagram-status", `Could not load diagram: ${message}`, true);
+    } else {
+      $("#mermaid-source").textContent = sourceResult.source;
+      if (nodeError) setPanelStatus("diagram-status", `Components unavailable: ${nodeError.message}`, true);
+      else setPanelStatus("diagram-status", "Diagram source ready.");
+    }
+    renderOverridesMeta();
+  } finally {
+    if (!controller.signal.aborted) {
+      state.diagramAbort = null;
+      setBusy("#view-diagram", false);
     }
   }
-  renderNodeList();
-  try {
-    const source = await api(`/api/v1/studio/diagram?${diagramParams()}`);
-    $("#mermaid-source").textContent = source;
-    if (nodeError) setPanelStatus("diagram-status", `Components unavailable: ${nodeError.message}`, true);
-    else setPanelStatus("diagram-status", "Diagram source ready.");
-  } catch (error) {
-    $("#mermaid-source").textContent = `Could not load diagram: ${error.message}`;
-    setPanelStatus("diagram-status", `Could not load diagram: ${error.message}`, true);
-  }
-  renderOverridesMeta();
-  setBusy("#view-diagram", false);
 }
 
 async function renderSvg() {
   const button = $("#render-svg");
   const preview = $("#diagram-preview");
   const label = DETAIL_LABELS[state.detail] || state.detail;
+  if (state.renderAbort) state.renderAbort.abort();
+  const controller = new AbortController();
+  state.renderAbort = controller;
   button.disabled = true;
   button.textContent = "Rendering…";
   setBusy(preview, true);
   setPanelStatus("diagram-status", `Rendering ${label} diagram…`);
   try {
-    const response = await fetch(`/api/v1/studio/render?${diagramParams()}`);
+    const response = await fetch(`/api/v1/studio/render?${diagramParams()}`, { signal: controller.signal });
+    if (controller.signal.aborted) return;
     if (!response.ok) {
       let message = `Render failed (${response.status})`;
       try {
@@ -473,6 +805,7 @@ async function renderSvg() {
       throw new Error(message);
     }
     const svg = await response.text();
+    if (controller.signal.aborted) return;
     const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     if (state.renderUrl) URL.revokeObjectURL(state.renderUrl);
     state.renderUrl = url;
@@ -480,6 +813,7 @@ async function renderSvg() {
     setPanelStatus("diagram-status", `Rendered ${label} diagram locally.`);
     toast("Rendered locally with Mermaid CLI");
   } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") return;
     preview.replaceChildren(
       el("div", { class: "placeholder" },
         el("div", { text: "Local SVG rendering is unavailable." }),
@@ -490,9 +824,12 @@ async function renderSvg() {
     setPanelStatus("diagram-status", error.message, true);
     toast(error.message, true);
   } finally {
-    setBusy(preview, false);
-    button.disabled = false;
-    button.textContent = "Render SVG";
+    if (!controller.signal.aborted) {
+      state.renderAbort = null;
+      setBusy(preview, false);
+      button.disabled = false;
+      button.textContent = "Render SVG";
+    }
   }
 }
 
@@ -500,10 +837,16 @@ function renderNodeList() {
   const list = $("#node-list");
   if (!list) return;
   list.replaceChildren();
+  const counter = $("#node-count");
+  if (counter) {
+    const loaded = state.nodes.length;
+    counter.textContent = state.nodeTotal > loaded
+      ? `Showing ${loaded} of ${state.nodeTotal} components. Refine the filter to narrow results.`
+      : `${state.nodeTotal} component${state.nodeTotal === 1 ? "" : "s"}.`;
+  }
   const filter = state.filter.toLowerCase();
   const nodes = state.nodes
-    .filter((node) => !filter || `${node.name} ${node.kind} ${node.path || ""}`.toLowerCase().includes(filter))
-    .slice(0, 400);
+    .filter((node) => !filter || `${node.name} ${node.kind} ${node.path || ""}`.toLowerCase().includes(filter));
   if (!nodes.length) {
     list.append(el("p", { class: "muted", text: state.nodes.length ? "No matching nodes." : "No components available." }));
     return;
@@ -554,7 +897,14 @@ function renderOverridesMeta() {
   const bits = [];
   if (countR) bits.push(`${countR} rename${countR === 1 ? "" : "s"}`);
   if (countH) bits.push(`${countH} hidden`);
-  $("#override-meta").textContent = bits.length ? `Unsaved: ${bits.join(", ")}` : "No unsaved edits";
+  const saved = state.overrides || {};
+  const direction = $("#direction") ? $("#direction").value || null : (saved.direction || null);
+  const theme = $("#theme") ? $("#theme").value || null : (saved.theme || null);
+  if (direction !== (saved.direction || null)) bits.push("direction");
+  if (theme !== (saved.theme || null)) bits.push("theme");
+  $("#override-meta").textContent = hasUnsavedDiagram()
+    ? `Unsaved: ${bits.length ? bits.join(", ") : "edits"}`
+    : "No unsaved edits";
 }
 
 async function saveOverrides() {
@@ -576,6 +926,7 @@ async function saveOverrides() {
     state.overrides = result.overrides;
     syncEditsFromOverrides();
     renderOverridesMeta();
+    invalidatePreview("Diagram overrides saved. Render again to refresh the preview.");
     await loadDiagram();
     toast("Diagram overrides saved");
   } catch (error) {
@@ -589,6 +940,7 @@ async function saveOverrides() {
 }
 
 async function resetOverrides() {
+  if (!confirmDiscardDiagram()) return;
   const card = $("#view-diagram .card");
   const saveButton = $("#save-overrides");
   const resetButton = $("#reset-overrides");
@@ -602,6 +954,7 @@ async function resetOverrides() {
     syncEditsFromOverrides();
     renderNodeList();
     renderOverridesMeta();
+    invalidatePreview("Diagram overrides reset. Render again to refresh the preview.");
     await loadDiagram();
     toast("Diagram overrides reset");
   } catch (error) {
@@ -657,21 +1010,22 @@ async function loadInstaller() {
       api("/api/v1/studio/status"),
       api("/api/v1/studio/skill").catch(() => null),
     ]);
-    state.installer = status;
+    const installer = status.installer || {};
+    state.installer = installer;
     const pill = $("#installer-pill");
-    pill.textContent = status.installed ? (status.healthy ? "healthy" : "needs attention") : "not installed";
-    pill.className = `pill ${status.installed && status.healthy ? "ok" : status.installed ? "bad" : ""}`;
+    pill.textContent = installer.installed ? (installer.healthy ? "healthy" : "needs attention") : "not installed";
+    pill.className = `pill ${installer.installed && installer.healthy ? "ok" : installer.installed ? "bad" : ""}`;
     const kv = $("#installer-kv");
     kv.replaceChildren();
     const rows = [
-      ["Installed", status.installed ? "yes" : "no"],
-      ["Home", status.home],
-      ["Version", `${status.version} (current ${status.current_version})`],
-      ["Profile", status.profile || "-"],
-      ["Project root", status.project_root || "-"],
-      ["Virtualenv", status.venv_present ? "present" : "not created"],
-      ["Skill", status.skill_installed ? status.skill_path : "not installed"],
-      ["Launcher", status.launcher_present ? "present" : "not installed"],
+      ["Installed", installer.installed ? "yes" : "no"],
+      ["Home", installer.home],
+      ["Version", `${installer.version} (current ${installer.current_version})`],
+      ["Profile", installer.profile || "-"],
+      ["Project root", installer.project_root || "-"],
+      ["Virtualenv", installer.venv_present ? "present" : "not created"],
+      ["Skill", installer.skill_installed ? installer.skill_path : "not installed"],
+      ["Launcher", installer.launcher_present ? "present" : "not installed"],
     ];
     for (const [key, value] of rows) {
       kv.append(el("dt", { text: key }), el("dd", { text: String(value) }));
@@ -684,10 +1038,10 @@ async function loadInstaller() {
     }
     setPanelStatus(
       "installer-status",
-      status.installed
-        ? (status.healthy ? "Studio install is healthy." : "Studio install needs attention.")
+      installer.installed
+        ? (installer.healthy ? "Studio install is healthy." : "Studio install needs attention.")
         : "Studio is not installed. Run the CLI install command below.",
-      status.installed && !status.healthy,
+      installer.installed && !installer.healthy,
     );
   } catch (error) {
     $("#installer-pill").textContent = "unavailable";
@@ -700,6 +1054,10 @@ async function loadInstaller() {
 }
 
 async function rescan() {
+  if ((hasUnsavedDiagram() || hasUnsavedPhaseDrafts())
+      && !window.confirm("Rescan the repository? Unsaved diagram and phase drafts stay in this browser.")) {
+    return;
+  }
   const button = $("#rescan");
   button.disabled = true;
   button.textContent = "Scanning…";
@@ -707,7 +1065,11 @@ async function rescan() {
   setPanelStatus("dashboard-status", "Scanning repository…");
   try {
     await api("/api/v1/scan", { method: "POST", body: {} });
-    await loadCore();
+    state.nodes = [];
+    state.nodesLoaded = false;
+    state.nodeTotal = 0;
+    invalidatePreview("Repository rescanned. Render again to refresh the preview.");
+    await loadCore({ preserveDrafts: true });
     toast("Repository rescanned");
   } catch (error) {
     setPanelStatus("dashboard-status", error.message, true);
@@ -749,7 +1111,8 @@ function bindEvents() {
         item.classList.toggle("active", selected);
         item.setAttribute("aria-pressed", selected ? "true" : "false");
       });
-      loadDiagram();
+      invalidatePreview();
+      void loadDiagram();
     });
   });
   $("#render-svg").addEventListener("click", renderSvg);
@@ -765,13 +1128,65 @@ function bindEvents() {
   $("#reset-overrides").addEventListener("click", resetOverrides);
   $("#node-filter").addEventListener("input", (event) => {
     state.filter = event.target.value;
+    state.nodeQuery = event.target.value.trim();
     renderNodeList();
+    window.clearTimeout(state.nodeTimer);
+    state.nodeTimer = window.setTimeout(() => loadNodes({ force: true }), 250);
   });
-  $("#direction").addEventListener("change", () => { renderOverridesMeta(); if (state.view === "diagram") loadDiagram(); });
-  $("#theme").addEventListener("change", () => { renderOverridesMeta(); if (state.view === "diagram") loadDiagram(); });
+  $("#direction").addEventListener("change", () => {
+    renderOverridesMeta();
+    invalidatePreview();
+    if (state.view === "diagram") void loadDiagram();
+  });
+  $("#theme").addEventListener("change", () => {
+    renderOverridesMeta();
+    invalidatePreview();
+    if (state.view === "diagram") void loadDiagram();
+  });
 
   $("#handoff-preview").addEventListener("click", () => previewHandoff(false));
   $("#handoff-write").addEventListener("click", () => previewHandoff(true));
+  $("#investigation-search").addEventListener("submit", (event) => {
+    event.preventDefault();
+    investigationOffset = 0;
+    void loadInvestigations();
+  });
+  $("#investigation-scope").addEventListener("change", () => {
+    investigationOffset = 0;
+    void loadInvestigations();
+  });
+  $("#investigation-prev").addEventListener("click", () => {
+    investigationOffset = Math.max(0, investigationOffset - 30);
+    void loadInvestigations();
+  });
+  $("#investigation-next").addEventListener("click", () => {
+    investigationOffset += 30;
+    void loadInvestigations();
+  });
+  $("#investigation-reset-diagram").addEventListener("click", () => {
+    investigationComponent = "";
+    investigationOffset = 0;
+    investigationScale = 1;
+    void loadInvestigations();
+    void loadInvestigationDiagram();
+  });
+  $("#investigation-zoom-in").addEventListener("click", () => zoomInvestigationDiagram(0.25));
+  $("#investigation-zoom-out").addEventListener("click", () => zoomInvestigationDiagram(-0.25));
+  const pickComponent = (event) => {
+    const node = event.target.closest("[data-component]");
+    if (!node) return;
+    investigationComponent = node.dataset.component;
+    investigationOffset = 0;
+    void loadInvestigations();
+    void loadInvestigationDiagram();
+  };
+  $("#investigation-diagram").addEventListener("click", pickComponent);
+  $("#investigation-diagram").addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.closest("[data-component]")) {
+      event.preventDefault();
+      pickComponent(event);
+    }
+  });
   $("#generate-ai").addEventListener("click", generateAi);
   $("#llm-provider").addEventListener("change", (event) => {
     $("#llm-base").placeholder = event.target.value === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1";
@@ -788,12 +1203,16 @@ function bindEvents() {
   }));
 }
 
-window.addEventListener("beforeunload", () => {
+window.addEventListener("beforeunload", (event) => {
   if (state.renderUrl) URL.revokeObjectURL(state.renderUrl);
+  if (hasUnsavedDiagram() || hasUnsavedPhaseDrafts()) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
 });
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   await loadCore();
-  setView("dashboard");
+  setView("investigation");
 });
