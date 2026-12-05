@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -36,6 +38,20 @@ def _result(rule_id: str, rule_index: int, uri: str) -> dict:
 
 
 class LoadExpectedTests(unittest.TestCase):
+    def test_rejects_incomplete_and_empty_csv(self) -> None:
+        cases = (
+            ("\nnot a benchmark\n", "could not find an expected-results header"),
+            (HEADER + "\nexample,sqli\n", "malformed expected-results row"),
+            (HEADER + "\n\n,sqli,true,89\n", "no expected test cases found"),
+            (HEADER + "\nexample,sqli,unknown,89\n", "cannot parse vulnerable flag"),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            for contents, message in cases:
+                with self.subTest(message=message):
+                    path = _write(Path(folder) / "expected.csv", contents)
+                    with self.assertRaisesRegex(ValueError, message):
+                        bench.load_expected(path)
+
     def test_reads_owasp_layout_with_comment_header(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = _write(
@@ -286,6 +302,39 @@ class ScorecardTests(unittest.TestCase):
             ]
         )
         self.assertEqual(status, 2)
+
+    def test_explicit_output_paths_and_stdout_agree(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            expected, sarif = self._inputs(root)
+            output_json = root / "json" / "results.json"
+            output_markdown = root / "markdown" / "results.md"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = bench.main([
+                    "--expected", str(expected), "--sarif", str(sarif),
+                    "--json-out", str(output_json), "--markdown-out", str(output_markdown),
+                ])
+            self.assertEqual(status, 0)
+            self.assertEqual(json.loads(output_json.read_text(encoding="utf-8"))["summary"]["youden"], 1.0)
+            self.assertEqual(output_markdown.read_text(encoding="utf-8"), output.getvalue())
+
+    def test_sarif_cwe_fallbacks_keep_results_with_missing_rules(self) -> None:
+        rule = {"id": "rule:CWE-89"}
+        results = [
+            _result("rule:CWE-89", -1, "indexed.py"),
+            {**_result("flat", -1, "flat.py"), "properties": {"cwe": "CWE-79"}},
+            {**_result("nested", -1, "nested.py"), "properties": {"rule": {"cwe": "CWE-78"}}},
+            _result("standalone:CWE-22", -1, "fallback.py"),
+            _result("unknown", -1, "unknown.py"),
+            _result("unknown", -1, ""),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            report = _write(Path(folder) / "report.sarif", json.dumps(_sarif([rule], results)))
+            findings = bench.load_sarif(report)
+        self.assertEqual({finding.file_stem: finding.cwe for finding in findings}, {
+            "fallback": 22, "flat": 79, "indexed": 89, "nested": 78, "unknown": None,
+        })
 
 
 if __name__ == "__main__":

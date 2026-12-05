@@ -45,9 +45,16 @@
 New to secdiagram? Start with the [beginner guide](docs/BEGINNER_GUIDE.md) or
 download the [printable PDF](docs/BEGINNER_GUIDE.pdf).
 
-### 1. Instant Run (Python 3.10+)
+### 1. Install and run (Python 3.10+)
 
-Because `secdiagram` requires **only the Python standard library**, run it directly without installing third-party dependencies:
+Install the CLI in a virtual environment or run it directly from a source checkout.
+
+```bash
+python -m pip install secdiagram
+secdiagram --dir . --offline
+```
+
+From a source checkout, the CLI requires only the Python standard library.
 
 See [runtime prerequisites and evidence coverage](docs/RUNTIME_PREREQUISITES.md)
 for operating permissions, optional renderers and AI providers, and current
