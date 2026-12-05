@@ -69,10 +69,11 @@ ignore_missing_imports = true
 warn_unused_ignores = true
 
 [tool.coverage.run]
-source = ["secdiagram_core"]
+source = ["secdiagram_core", "scripts"]
 relative_files = true
 
 [tool.coverage.report]
+include = ["secdiagram_core/*"]
 show_missing = true
 skip_covered = true
 fail_under = 80
