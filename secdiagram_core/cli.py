@@ -52,6 +52,7 @@ from .high_level import build_high_level_architecture
 from .limits import ResourceGuard, ResourceLimitError, check_output_size
 from .llm import NarrativeError, generate_narrative
 from .model import SEVERITY_RANK
+from .path_safety import assert_not_source_overwrite, ensure_safe_output
 from .policy import apply_policy
 from .protocols import get_registered_exporters
 from .redaction import redact_secrets
@@ -95,9 +96,11 @@ def _report_files(args: Any) -> dict[str, list[Path]]:
     return reports
 
 
-def _write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _write_backlog_report(out: Path, name: str, text: str, root: Path, rel_files: list[str]) -> Path:
+    path = ensure_safe_output(out / name, out)
+    assert_not_source_overwrite(path, root, rel_files)
     path.write_text(text, encoding="utf-8", newline="\n")
+    return path
 
 
 def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = None) -> int:
@@ -655,23 +658,23 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
                 reproduce=_security_reproduce_command(args),
                 snapshot_id=snapshot["snapshot_id"],
             )
-            backlog_path = out / "backlog.json"
-            _write_text(backlog_path, render_backlog_json(backlog))
-            written.append(backlog_path)
-            markdown_path = out / "BACKLOG.md"
-            _write_text(markdown_path, render_backlog_markdown(backlog))
-            written.append(markdown_path)
+            written.append(
+                _write_backlog_report(out, "backlog.json", render_backlog_json(backlog), root, result.repo.rel_files)
+            )
+            written.append(
+                _write_backlog_report(out, "BACKLOG.md", render_backlog_markdown(backlog), root, result.repo.rel_files)
+            )
             targets = ("jira", "gitlab", "github") if args.backlog == "all" else (args.backlog,)
             for target in targets:
-                path = out / f"{target}-issues.json"
                 if target == "jira":
                     text = render_jira_issues(backlog)
                 elif target == "gitlab":
                     text = render_gitlab_issues(backlog)
                 else:
                     text = render_github_issues(backlog)
-                _write_text(path, text)
-                written.append(path)
+                written.append(
+                    _write_backlog_report(out, f"{target}-issues.json", text, root, result.repo.rel_files)
+                )
     except EvidenceSnapshotError as exc:
         return fail(f"could not preserve evidence snapshot: {exc}")
     except ArtifactEmissionError as exc:
