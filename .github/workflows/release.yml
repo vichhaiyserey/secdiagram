@@ -129,11 +129,26 @@ jobs:
           path: vscode-extension/*.vsix
           if-no-files-found: error
 
+  pypi-publish:
+    name: Publish Python distributions to PyPI
+    needs: [build, build-vsix, docker-publish]
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/secdiagram/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
   github-release:
     name: Publish GitHub release
-    # Publish the GitHub release only after the image passed its gates and
-    # was pushed, so the two release artifacts never diverge.
-    needs: [build, build-vsix, docker-publish]
+    needs: [pypi-publish]
     permissions:
       contents: write
     runs-on: ubuntu-latest
