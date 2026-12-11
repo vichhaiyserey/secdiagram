@@ -132,6 +132,26 @@ class CanonicalFindingTests(unittest.TestCase):
 
 
 class EvidenceSnapshotTests(unittest.TestCase):
+    def test_snapshot_identity_covers_repository_and_tool_metadata(self) -> None:
+        graph = _graph(_finding())
+        first = build_evidence_snapshot(graph)
+        graph.meta["branch"] = "different"
+        second = build_evidence_snapshot(graph)
+        self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
+        second["meta"]["tool_version"] = "tampered"
+        self.assertTrue(verify_evidence_snapshot(second))
+
+    def test_snapshot_writer_rejects_invalid_destination_name(self) -> None:
+        snapshot = build_evidence_snapshot(_graph(_finding()))
+        snapshot["snapshot_id"] = "../outside"
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(EvidenceSnapshotError):
+            write_evidence_snapshot(snapshot, Path(tmp) / "snapshots")
+
+    def test_group_findings_preserves_different_occurrences(self) -> None:
+        first = _finding(evidence=[Loc("app.py", 10)])
+        second = _finding(id="finding-2", evidence=[Loc("app.py", 20)])
+        self.assertEqual(len(group_findings(_graph(first, second))), 2)
+
     def test_snapshot_hashes_reports_and_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "trivy.json"

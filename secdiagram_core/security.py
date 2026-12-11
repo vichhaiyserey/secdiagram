@@ -1334,12 +1334,13 @@ class SecurityAnalyzer:
                 )
 
     # ------------------------------------------------------------------- run
-    def run(self) -> list[Finding]:
-        self._initial_taint()
-        self._propagate()
-        for scope, calls in self.calls.items():
-            for call in sorted(calls, key=lambda c: (c.line, c.col, c.callee)):
-                self._analyze_call(scope, call)
+    def run(self, *, deep: bool = True) -> list[Finding]:
+        if deep:
+            self._initial_taint()
+            self._propagate()
+            for scope, calls in self.calls.items():
+                for call in sorted(calls, key=lambda c: (c.line, c.col, c.callee)):
+                    self._analyze_call(scope, call)
         self._scan_secrets()
         self._scan_python_misconfig()
         self._scan_text_secrets()
@@ -1354,5 +1355,7 @@ def analyze(
     resolver: Resolver,
     root: Path,
     rel_files: list[str] | None = None,
+    *,
+    deep: bool = True,
 ) -> list[Finding]:
-    return SecurityAnalyzer(graph, indexes, resolver, root, rel_files).run()
+    return SecurityAnalyzer(graph, indexes, resolver, root, rel_files).run(deep=deep)

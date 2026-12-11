@@ -2,13 +2,13 @@
   "repo": "vichhaiyserey/secdiagram",
   "project": {
     "owner": "vichhaiyserey",
-    "number": null,
+    "number": 1,
     "title": "secdiagram Roadmap"
   },
   "fields": {
     "status": "Status",
     "priority": "Priority",
-    "type": "Type",
+    "type": "Task Type",
     "area": "Area",
     "size": "Size"
   },

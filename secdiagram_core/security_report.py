@@ -546,6 +546,8 @@ def build_security_report(
     secrets = [finding for finding in new_findings if _is_secret(finding)]
     surface = _surface(graph)
     coverage = _coverage(meta, enabled)
+    if meta.get("analysis_tier", "deep") != "deep":
+        coverage["analysis_tier"] = meta["analysis_tier"]
     runtime = dict(meta.get("runtime_analysis") or {})
     external_reports = sorted(
         (dict(item) for item in (meta.get("external_reports") or []) if isinstance(item, dict)),

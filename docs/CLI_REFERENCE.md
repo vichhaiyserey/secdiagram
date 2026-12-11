@@ -2,6 +2,24 @@
 
 `secdiagram` provides a deterministic command-line interface for architecture discovery, security analysis, and diagram rendering.
 
+Use `secdiagram walkthrough` for an interactive, offline scan of the bundled
+example or a repository of your choice. Architecture uses the instant tier.
+Security evidence and combined reports use the deep tier.
+
+## Analysis tiers
+
+- `--analysis-tier deep` (default) runs the full analysis.
+- `--analysis-tier instant` builds the architecture and runs IaC, configuration,
+  and credential checks while skipping deep SAST and security providers.
+- `--analysis-tier focused` scopes deep source checks to changed files and
+  direct graph neighbors within the discovered scope. It uses working-tree
+  changes by default. Use `--changed-since REV` to select another Git revision.
+  Use `--include` to select a scope when Git changes are unavailable.
+
+Use `--dry-run --output json` to see the tier and focused seed files. Add
+`--timings` to include per-stage elapsed milliseconds in a run summary.
+Timings are excluded from graph and report artifacts.
+
 See [runtime prerequisites and evidence coverage](RUNTIME_PREREQUISITES.md) for
 filesystem access, offline operation, and external evidence collection.
 

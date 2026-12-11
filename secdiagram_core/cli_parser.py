@@ -98,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="secdiagram",
         description="Build deterministic architecture, relationship, and security diagrams for a Python repository.",
         epilog=(
+            "Start an offline guided scan: secdiagram walkthrough\n"
             "Compare saved threat models offline: secdiagram threat-diff BEFORE.json AFTER.json "
             "--format md|json [--out FILE]\n"
             "Install the user-level Studio and agent skill: secdiagram studio install\n"
@@ -198,6 +199,26 @@ def build_parser() -> argparse.ArgumentParser:
         dest="security",
         action="store_false",
         help="disable security findings and IaC analysis",
+    )
+    parser.add_argument(
+        "--analysis-tier",
+        choices=("instant", "focused", "deep"),
+        default="deep",
+        help=(
+            "security depth: instant = architecture + cheap config/secret checks, "
+            "focused = changed files plus direct dependencies, deep = full audit (default)"
+        ),
+    )
+    parser.add_argument(
+        "--changed-since",
+        default=None,
+        metavar="REV",
+        help="scope --analysis-tier focused to files changed since REV; requires the focused tier",
+    )
+    parser.add_argument(
+        "--timings",
+        action="store_true",
+        help="include stage timings in the console/JSON summary (not in deterministic artifacts)",
     )
     parser.add_argument(
         "--security-report",
