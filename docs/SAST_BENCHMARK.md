@@ -1,5 +1,11 @@
 # SAST Accuracy Benchmarking
 
+The scorecard reports alert volume, the number of scored cases that received
+alerts, and precision for findings with SARIF result severity `critical`.
+Add an optional `severity` column to the expected-results CSV to measure
+recall for cases labeled `critical`. Rates without a denominator are reported
+as unavailable.
+
 This document explains how to measure `secdiagram`'s detection accuracy against
 public SAST benchmarks, how to read the numbers honestly, and how to publish
 reproducible scorecards that give security teams confidence in the tool.

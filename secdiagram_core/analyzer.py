@@ -5,13 +5,20 @@ from __future__ import annotations
 import copy
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .advisories import apply_advisories, load_advisories
-from .ast_index import index_repo
+from .analysis_tiers import (
+    DEFAULT_ANALYSIS_TIER,
+    expand_focus_files,
+    resolve_focus_files,
+    validate_tier,
+)
+from .ast_index import FileIndex, index_repo
 from .cache import IndexCache
 from .credentials import combine_credential_occurrences
 from .dast_reports import RuntimeObservation, correlate_runtime, load_dast_reports
@@ -27,10 +34,10 @@ from .frameworks import annotate, load_frameworks_config
 from .graph_builder import BuildStats, GraphBuilder
 from .health import diagnostic
 from .iac import analyze_iac
-from .java_index import analyze_java_security, build_java_graph, index_java
+from .java_index import JavaIndex, analyze_java_security, build_java_graph, index_java
 from .misconfig import analyze_misconfig
 from .model import DependencyReachabilitySummary, Finding, Graph, TaintTrace, stable_id
-from .polyglot_index import build_polyglot_graph, index_polyglot
+from .polyglot_index import PolyglotIndex, build_polyglot_graph, index_polyglot
 from .polyglot_security import analyze_polyglot_security
 from .protocols import get_registered_indexers, get_registered_security_providers
 from .redaction import redact_secrets
@@ -79,6 +86,9 @@ class AnalysisConfig:
     min_confidence: float = 0.5
     max_nodes: int = 2000
     security: bool = True
+    analysis_tier: str = DEFAULT_ANALYSIS_TIER
+    changed_files: list[str] = field(default_factory=list)
+    changed_since: str | None = None
     sonarqube_report: Path | None = None
     trivy_report: Path | None = None
     sbom: Path | None = None
@@ -96,6 +106,9 @@ class AnalysisConfig:
     progress: Callable[[str], None] | None = None
     guard: Any = None  # limits.ResourceGuard | None (typed loosely to avoid an import cycle)
 
+    def __post_init__(self) -> None:
+        self.analysis_tier = validate_tier(self.analysis_tier)
+
 
 @dataclass(slots=True)
 class AnalysisResult:
@@ -107,6 +120,9 @@ class AnalysisResult:
     java_files: int = 0
     cache_stats: dict[str, dict[str, int | bool | str]] = field(default_factory=dict)
     dependency_usage: dict[str, DependencyReachabilitySummary] = field(default_factory=dict)
+    analysis_tier: str = DEFAULT_ANALYSIS_TIER
+    focus_files: list[str] = field(default_factory=list)
+    stage_timings_ms: dict[str, float] = field(default_factory=dict)
 
     def has_taint_at(self, file_path: str, line: int | None = None) -> bool:
         """Returns True if any taint trace or finding touches file_path[:line]."""
@@ -249,8 +265,47 @@ def _disambiguate_plugin_findings(
     return out
 
 
+def _scoped_python_indexes(
+    indexes: dict[str, FileIndex], scope: set[str] | None
+) -> dict[str, FileIndex]:
+    if scope is None:
+        return indexes
+    return {path: index for path, index in indexes.items() if path in scope}
+
+
+def _scoped_java_index(index: JavaIndex, scope: set[str] | None) -> JavaIndex:
+    if scope is None:
+        return index
+    return JavaIndex(
+        files={path: file for path, file in index.files.items() if path in scope},
+        classes_by_qualname=index.classes_by_qualname,
+        classes_by_name=index.classes_by_name,
+        projects=index.projects,
+        property_files=[path for path in index.property_files if path in scope],
+        unresolved_count=index.unresolved_count,
+    )
+
+
+def _scoped_polyglot_index(index: PolyglotIndex, scope: set[str] | None) -> PolyglotIndex:
+    if scope is None:
+        return index
+    return PolyglotIndex(
+        {path: file for path, file in index.files.items() if path in scope}
+    )
+
+
 def run_analysis(config: AnalysisConfig) -> AnalysisResult:
+    stage_timings: dict[str, float] = {}
+    current_stage: str | None = None
+    stage_started = time.perf_counter()
+
     def stage(name: str) -> None:
+        nonlocal current_stage, stage_started
+        now = time.perf_counter()
+        if current_stage is not None:
+            stage_timings[current_stage] = round((now - stage_started) * 1000, 3)
+        current_stage = name
+        stage_started = now
         if config.guard is not None:
             config.guard.check()
         if config.progress is not None:
@@ -304,6 +359,24 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             graph.nodes, graph.edges, graph.features = snapshot
             plugin_errors.append(_plugin_error("indexer", custom_indexer.name, exc, repo.root))
 
+    focus_files: list[str] = []
+    focus_scope: set[str] | None = None
+    if config.security and config.analysis_tier == "focused":
+        seeds = resolve_focus_files(
+            repo.root,
+            repo.rel_files,
+            changed_files=config.changed_files,
+            changed_since=config.changed_since,
+            include=config.include,
+        )
+        focus_files = expand_focus_files(graph, seeds)
+        focus_scope = set(focus_files)
+
+    if config.analysis_tier != "deep":
+        graph.meta["analysis_tier"] = config.analysis_tier
+        if config.analysis_tier == "focused":
+            graph.meta["analysis_focus"] = {"files": focus_files}
+
     stage("threat analysis")
     findings: list[Finding] = list(ios_findings)
     runtime_observations: list[RuntimeObservation] = []
@@ -311,19 +384,36 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
     dependency_findings: list[Finding] = []
     if config.security:
         findings.extend(analyze_iac(graph, repo))
-        findings.extend(analyze_security(graph, indexes, resolver, repo.root, repo.rel_files))
-        if java_index.files:
-            findings.extend(analyze_java_security(graph, java_index, repo.root, repo.name))
-        if polyglot_index.files:
-            findings.extend(analyze_polyglot_security(graph, polyglot_index))
-        findings.extend(analyze_misconfig(graph, repo.root, repo.rel_files))
-        for custom_provider in sorted(get_registered_security_providers(), key=lambda item: str(item.name)):
-            try:
-                provider_findings = list(custom_provider.analyze(graph, repo.root, repo.rel_files))
-            except Exception as exc:  # a crashed provider must not look like a clean scan
-                plugin_errors.append(_plugin_error("security_provider", custom_provider.name, exc, repo.root))
-                continue
-            findings.extend(_disambiguate_plugin_findings(custom_provider.name, provider_findings, findings))
+        scan_indexes = _scoped_python_indexes(indexes, focus_scope)
+        scan_java = _scoped_java_index(java_index, focus_scope)
+        scan_polyglot = _scoped_polyglot_index(polyglot_index, focus_scope)
+        scan_rel_files = (
+            [path for path in repo.rel_files if path in focus_scope]
+            if focus_scope is not None
+            else repo.rel_files
+        )
+        if config.analysis_tier == "instant":
+            findings.extend(
+                analyze_security(graph, scan_indexes, resolver, repo.root, scan_rel_files, deep=False)
+            )
+            findings.extend(analyze_misconfig(graph, repo.root, scan_rel_files))
+            graph.meta["analysis_skipped"] = ["deep_sast", "security_providers"]
+        else:
+            findings.extend(
+                analyze_security(graph, scan_indexes, resolver, repo.root, scan_rel_files)
+            )
+            if scan_java.files:
+                findings.extend(analyze_java_security(graph, scan_java, repo.root, repo.name))
+            if scan_polyglot.files:
+                findings.extend(analyze_polyglot_security(graph, scan_polyglot))
+            findings.extend(analyze_misconfig(graph, repo.root, scan_rel_files))
+            for custom_provider in sorted(get_registered_security_providers(), key=lambda item: str(item.name)):
+                try:
+                    provider_findings = list(custom_provider.analyze(graph, repo.root, scan_rel_files))
+                except Exception as exc:  # a crashed provider must not look like a clean scan
+                    plugin_errors.append(_plugin_error("security_provider", custom_provider.name, exc, repo.root))
+                    continue
+                findings.extend(_disambiguate_plugin_findings(custom_provider.name, provider_findings, findings))
         runtime_findings, runtime_observations, runtime_summaries = load_dast_reports(
             repo.root,
             repo.rel_files,
@@ -439,6 +529,7 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         str(config.max_files),
         str(config.max_file_bytes),
         str(config.max_total_bytes),
+        *((config.analysis_tier, *focus_files) if config.analysis_tier != "deep" else ()),
     )
     graph.meta.update(
         {
@@ -500,6 +591,8 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
 
     if config.guard is not None:
         config.guard.check()
+    if current_stage is not None:
+        stage_timings[current_stage] = round((time.perf_counter() - stage_started) * 1000, 3)
 
     return AnalysisResult(
         repo=repo,
@@ -510,6 +603,9 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
         java_files=len(java_index.files),
         cache_stats=cache_stats,
         dependency_usage=dependency_usage,
+        analysis_tier=config.analysis_tier,
+        focus_files=focus_files,
+        stage_timings_ms=stage_timings,
     )
 
 

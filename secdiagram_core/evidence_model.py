@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from pathlib import Path
@@ -22,9 +24,11 @@ from typing import Any
 
 from . import SCHEMA_VERSION, __version__
 from .model import SEVERITY_RANK, Finding, Graph, Loc, stable_id
+from .path_safety import UnsafePathError, ensure_safe_output
 
 CANONICAL_MODEL = "canonical-finding/v1"
-SNAPSHOT_MODEL = "evidence-snapshot/v1"
+SNAPSHOT_MODEL = "evidence-snapshot/v2"
+_LEGACY_SNAPSHOT_MODEL = "evidence-snapshot/v1"
 LIFECYCLE_MODEL = "finding-lifecycle/v1"
 
 EVIDENCE_STATES = (
@@ -291,8 +295,14 @@ def _dedupe_parts(finding: Finding, environment: str) -> tuple[str, ...]:
     component = _component(finding, None) or {}
     sink = _sink(finding) or {}
     primary = finding.evidence[0] if finding.evidence else None
+    kind = finding_type(finding)
+    occurrence = (
+        (str(sink.get("line") or (primary.line if primary else 0)), finding.category)
+        if kind in {"sast", "iac", "secret"}
+        else ()
+    )
     return (
-        finding_type(finding),
+        kind,
         _vulnerability_id(finding),
         _text(finding.cwe, 40),
         _text(component.get("name"), 200),
@@ -301,6 +311,7 @@ def _dedupe_parts(finding: Finding, environment: str) -> tuple[str, ...]:
         _normalize_path(primary.path) if primary is not None else "",
         _text(sink.get("path"), 500),
         _environment(finding, environment),
+        *occurrence,
     )
 
 
@@ -764,20 +775,10 @@ def build_evidence_snapshot(
     reports = _report_descriptors(report_files)
     canonical_sha = _sha256_json(records)
     meta = graph.meta
-    snapshot_id = stable_id(
-        "evidence-snapshot",
-        _text(meta.get("name"), 200),
-        _text(meta.get("commit"), 80),
-        _text(meta.get("config_hash"), 80),
-        _text(environment, 80),
-        canonical_sha,
-        *(f"{item['source']}:{item['file']}:{item['sha256']}" for item in reports),
-    )
-    return {
+    snapshot = {
         "kind": "secdiagram-evidence-snapshot",
         "schema_version": SCHEMA_VERSION,
         "model": SNAPSHOT_MODEL,
-        "snapshot_id": snapshot_id,
         "repository": {
             "name": _text(meta.get("name"), 200),
             "commit": _text(meta.get("commit"), 80),
@@ -793,9 +794,16 @@ def build_evidence_snapshot(
         "meta": {
             "tool": "secdiagram",
             "tool_version": __version__,
-            "schema_features": ["evidence.snapshot/v1", "finding.lifecycle/v1"],
+            "schema_features": ["evidence.snapshot/v2", "finding.lifecycle/v1"],
         },
     }
+    snapshot["snapshot_id"] = _snapshot_id(snapshot)
+    return snapshot
+
+
+def _snapshot_id(snapshot: Mapping[str, Any]) -> str:
+    payload = {key: value for key, value in snapshot.items() if key != "snapshot_id"}
+    return stable_id("evidence-snapshot/v2", _sha256_json(payload))
 
 
 def render_evidence_snapshot(snapshot: Mapping[str, Any]) -> str:
@@ -805,23 +813,33 @@ def render_evidence_snapshot(snapshot: Mapping[str, Any]) -> str:
 def write_evidence_snapshot(snapshot: Mapping[str, Any], directory: str | Path) -> Path:
     """Write a snapshot once under its content-addressed name; never overwrite."""
     target_dir = Path(directory)
-    snapshot_id = _text(snapshot.get("snapshot_id"), 80)
-    if not snapshot_id:
-        raise EvidenceSnapshotError("snapshot is missing snapshot_id")
+    snapshot_id = snapshot.get("snapshot_id")
+    if not isinstance(snapshot_id, str) or not re.fullmatch(r"[0-9a-f]{12}", snapshot_id):
+        raise EvidenceSnapshotError("invalid snapshot_id")
+    errors = verify_evidence_snapshot(snapshot)
+    if errors:
+        raise EvidenceSnapshotError("; ".join(errors))
     text = render_evidence_snapshot(snapshot)
     target = target_dir / f"{snapshot_id}.json"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            existing = target.read_text(encoding="utf-8")
-            if existing != text:
-                raise EvidenceSnapshotError(
-                    f"refusing to overwrite immutable snapshot {target.name}"
-                )
-            return target
-        with target.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-    except OSError as exc:
+        target = ensure_safe_output(target, target_dir)
+        with tempfile.TemporaryDirectory(prefix=".snapshot-", dir=target_dir) as temporary:
+            staged = Path(temporary) / target.name
+            staged.write_bytes(text.encode("utf-8"))
+            try:
+                if os.name == "nt":
+                    # Windows rename fails if the destination already exists.
+                    staged.rename(target)
+                else:
+                    target.hardlink_to(staged)
+            except FileExistsError:
+                ensure_safe_output(target, target_dir)
+                if target.read_bytes() != text.encode("utf-8"):
+                    raise EvidenceSnapshotError(
+                        f"refusing to overwrite immutable snapshot {target.name}"
+                    ) from None
+    except (OSError, UnsafePathError) as exc:
         raise EvidenceSnapshotError(f"could not write snapshot {target}: {exc}") from exc
     return target
 
@@ -840,6 +858,14 @@ def verify_evidence_snapshot(snapshot: Mapping[str, Any]) -> list[str]:
     expected_sha = _sha256_json(findings)
     if snapshot.get("canonical_sha256") != expected_sha:
         errors.append("canonical_sha256 does not match the snapshot findings")
+    model = snapshot.get("model")
+    if model == SNAPSHOT_MODEL:
+        if snapshot.get("snapshot_id") != _snapshot_id(snapshot):
+            errors.append("snapshot_id does not match the canonical snapshot content")
+        return sorted(errors)
+    if model != _LEGACY_SNAPSHOT_MODEL:
+        errors.append("unsupported snapshot model")
+        return sorted(errors)
     repository = snapshot.get("repository")
     repository = repository if isinstance(repository, Mapping) else {}
     reports = snapshot.get("reports")

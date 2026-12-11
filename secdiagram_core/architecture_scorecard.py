@@ -59,9 +59,9 @@ _CONTROL_FAMILIES: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("iac", "IaC and runtime controls", frozenset({"container", "cloud", "ci", "iac"})),
 )
 
-_ATTACK_EVIDENCE = frozenset(
-    {"proven-flow", "runtime-observed", "known-exploited", "credential-in-source"}
-)
+_ATTACK_EVIDENCE = frozenset({"proven-flow", "runtime-observed"})
+_PRIVILEGED_CONTAINER = "privileged container"
+_INCOMPLETE_DISCOVERY = ("file limit:", "file size limit:", "input budget:", "unreadable ")
 
 
 @dataclass(slots=True)
@@ -353,6 +353,15 @@ def _coverage(mapping: Mapping[str, Any]) -> CoverageConfidence:
     if truncated:
         gaps.append(f"The graph was capped and {dropped} node(s) were dropped.")
         score -= 30
+    tier = mapping.get("analysis_tier", "deep")
+    if tier != "deep":
+        gaps.append(f"The {tier} tier runs a limited set of security checks.")
+    limited_discovery = any(str(item).startswith(_INCOMPLETE_DISCOVERY)
+                            for item in mapping.get("skipped_samples") or [])
+    if limited_discovery:
+        gaps.append("Discovery limits or read errors prevented analysis of selected sources.")
+    if mapping.get("plugin_errors"):
+        gaps.append("One or more analysis plugins failed.")
     if unresolved:
         gaps.append(f"{unresolved} reference(s) could not be resolved statically.")
         score -= min(20, unresolved)
@@ -360,7 +369,11 @@ def _coverage(mapping: Mapping[str, Any]) -> CoverageConfidence:
         gaps.append(f"{skipped} file(s) were skipped by discovery or exclusion rules.")
         score -= min(12, skipped)
     score = max(0, min(100, score))
-    if score >= 80:
+    if (parse_errors or truncated or unsupported or tier != "deep"
+            or limited_discovery or mapping.get("plugin_errors")):
+        level = "insufficient"
+        statement = "Some source or security checks were outside the assessed scope."
+    elif score >= 80:
         level = "high"
         statement = "Coverage is strong for the supported languages, but static analysis still cannot prove deployed configuration or runtime behaviour."
     elif score >= 60:
@@ -400,8 +413,8 @@ def _risky_infrastructure(graph: Graph) -> list[tuple[Node, list[str]]]:
             continue
         attrs = node.attrs
         reasons: list[str] = []
-        if attrs.get("privileged") is True:
-            reasons.append("privileged container")
+        if attrs.get("privileged") in (True, "true"):
+            reasons.append(_PRIVILEGED_CONTAINER)
         if attrs.get("docker_socket"):
             reasons.append("docker socket")
         if attrs.get("host_network") or attrs.get("network_mode") == "host":
@@ -472,6 +485,7 @@ def _control_posture(
     unauthenticated_endpoints: list[Node],
     risky: list[tuple[Node, list[str]]],
     enabled: bool,
+    assessed_controls: set[str],
 ) -> list[ControlPosture]:
     controls: list[ControlPosture] = []
     for family_id, name, categories in _CONTROL_FAMILIES:
@@ -508,7 +522,7 @@ def _control_posture(
                 "Confirm whether each exception is required and isolated."
             )
             evidence = _unique_refs([_ref(node) for node, _reasons in risky])
-        elif categories:
+        elif family_id in assessed_controls:
             status = "no_matching_finding"
             statement = (
                 "Relevant static rules ran and matched no active finding. "
@@ -517,7 +531,7 @@ def _control_posture(
         else:
             status = "not_assessed"
             statement = (
-                "No static rule can establish this control. Confirm it by design review or runtime testing."
+                "This control family was not assessed by the applicable checks in this run."
             )
         controls.append(
             ControlPosture(
@@ -555,6 +569,8 @@ def _attack_paths(graph: Graph, active: list[Any]) -> list[CriticalAttackPath]:
             entry_node = str(risk.get("entry") or "")
             entry = _ref(graph.nodes.get(entry_node)) if entry_node else None
         sink = finding.evidence[0].ref if finding.evidence else None
+        if not entry or not sink:
+            continue
         evidence = _unique_refs(
             [
                 entry,
@@ -623,7 +639,7 @@ def _design_risks(
         )
     if risky:
         severe = any(
-            "privileged" in reasons
+            _PRIVILEGED_CONTAINER in reasons
             or "docker socket" in reasons
             or "host network" in reasons
             or "unconfined security profile" in reasons
@@ -892,7 +908,7 @@ def _verdict(
     p0_paths = [
         path
         for path in paths
-        if path.priority == "P0" and path.exposure in {"public", "unknown", "privileged", "sensitive_data"}
+        if path.priority == "P0" and path.exposure in {"public", "privileged", "sensitive_data"}
     ]
     rationale: list[str] = []
     if gate_verdict == "FAIL":
@@ -973,7 +989,12 @@ def build_architecture_scorecard(
         other_exposure,
         coverage_confidence,
     )
-    controls = _control_posture(graph, active, unauthenticated_nodes, risky, enabled)
+    assessed_controls = set(coverage_mapping.get("assessed_controls", []))
+    if coverage_mapping.get("iac_files"):
+        assessed_controls.add("iac")
+    if coverage_mapping.get("python_files") and coverage_confidence.level in {"high", "moderate"}:
+        assessed_controls.update(("authentication", "encryption", "input_validation", "secrets"))
+    controls = _control_posture(graph, active, unauthenticated_nodes, risky, enabled, assessed_controls)
     paths = _attack_paths(graph, active)
     high_priority = [
         finding

@@ -321,7 +321,7 @@ def task_from_issue(
     if project_item is not None:
         status = field_value(project_item, "Status")
         priority = field_value(project_item, "Priority") or priority
-        task_type = field_value(project_item, "Type") or task_type
+        task_type = field_value(project_item, "Task Type") or field_value(project_item, "Type") or task_type
         area = field_value(project_item, "Area") or area
     if not status:
         status = "Done" if str(issue.get("state", "")).upper() == "CLOSED" else "Ready"
@@ -769,7 +769,7 @@ def set_task_fields(
     set_single_select(config, item_id, "Status", status)
     set_single_select(config, item_id, "Priority", priority)
     type_option = str(config.get("types", {}).get(task_type, {}).get("title", task_type))
-    set_single_select(config, item_id, "Type", type_option)
+    set_single_select(config, item_id, config.get("fields", {}).get("type", "Type"), type_option)
     if area:
         set_single_select(config, item_id, "Area", area_title(area))
 
@@ -968,7 +968,7 @@ def project_sync_task(config: dict[str, Any], args: argparse.Namespace) -> int:
             set_single_select(config, item_id, "Priority", record.priority)
         if any(label.startswith("type:") for label in labels):
             type_option = str(config.get("types", {}).get(record.type, {}).get("title", record.type))
-            set_single_select(config, item_id, "Type", type_option)
+            set_single_select(config, item_id, config.get("fields", {}).get("type", "Type"), type_option)
         if record.area:
             set_single_select(config, item_id, "Area", area_title(record.area))
         print(f"Synced #{args.number} to the project board.")
@@ -1127,7 +1127,7 @@ def ensure_fields(config: dict[str, Any], project: int, *, dry_run: bool) -> Non
     type_titles = [str(info.get("title", key)) for key, info in config.get("types", {}).items()]
     specs = {
         "Priority": [str(item) for item in config.get("priorities", [])],
-        "Type": type_titles,
+        config.get("fields", {}).get("type", "Task Type"): type_titles,
         "Area": [area_title(str(item)) for item in config.get("areas", [])],
         "Size": [str(item) for item in config.get("sizes", [])],
     }

@@ -189,6 +189,29 @@ class ScoringTests(unittest.TestCase):
 
 
 class ScorecardTests(unittest.TestCase):
+    def test_critical_metrics_and_triage(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            expected, sarif = self._inputs(Path(folder))
+            expected.write_text(
+                HEADER + ",severity\nCase1,sqli,true,89,v0.1,Bench,critical\n"
+                "Case2,xss,false,79,v0.1,Bench,\n"
+                "Case3,sqli,true,89,v0.1,Bench,critical\n",
+                encoding="utf-8",
+            )
+            payload = json.loads(sarif.read_text(encoding="utf-8"))
+            for result in payload["runs"][0]["results"]:
+                result["properties"] = {"severity": "critical"}
+            sarif.write_text(json.dumps(payload), encoding="utf-8")
+            card = bench.build_scorecard(
+                expected_path=expected, sarif_path=sarif, benchmark_name="Bench",
+                benchmark_version="v0.1", language="python", tool_version="test",
+            )
+        triage = card["triage"]
+        self.assertEqual(triage["reportedFindings"], 3)
+        self.assertEqual(triage["casesWithAlerts"], 1)
+        self.assertEqual(triage["criticalPrecision"], 0.5)
+        self.assertEqual(triage["criticalRecall"], 0.5)
+
     def _inputs(self, folder: Path) -> tuple[Path, Path]:
         expected = _write(
             folder / "expectedresults.csv",

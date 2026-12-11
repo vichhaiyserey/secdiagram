@@ -92,7 +92,7 @@ class ArchitectureScorecardTests(unittest.TestCase):
         result = fixture_result()
         report = build_security_report(result.graph, _meta())
         card = report.scorecard
-        self.assertEqual(card.verdict.level, "fail")
+        self.assertEqual(card.verdict.level, "conditional_pass")
         self.assertTrue(card.facts)
         self.assertTrue(card.judgments)
         self.assertTrue(card.critical_attack_paths)
@@ -136,7 +136,7 @@ class ArchitectureScorecardTests(unittest.TestCase):
         controls = {control.name: control for control in report.scorecard.control_posture}
         self.assertEqual(controls["Authentication"].status, "review_signal")
         self.assertEqual(controls["Authorization"].status, "not_assessed")
-        self.assertEqual(controls["Logging and monitoring"].status, "no_matching_finding")
+        self.assertEqual(controls["Logging and monitoring"].status, "not_assessed")
         self.assertNotIn("pass", {control.status for control in controls.values()})
         self.assertIn("not proof", report.scorecard.verdict.statement)
 
@@ -174,6 +174,26 @@ class ArchitectureScorecardTests(unittest.TestCase):
         self.assertIn("Ruby", " ".join(first.coverage.gaps))
         self.assertTrue(first.coverage.truncated)
         self.assertEqual(first.verdict.level, "insufficient_evidence")
+
+    def test_limited_coverage_prevents_a_pass(self) -> None:
+        for overrides in (
+            {"analysis": {"parse_errors": ["app.py"]}},
+            {"analysis": {"truncated": True, "dropped_nodes": 1}},
+            {"analysis_tier": "instant"},
+            {"analysis_tier": "focused"},
+        ):
+            with self.subTest(overrides=overrides):
+                report = build_security_report(_endpoint_graph(), _meta(**overrides))
+                self.assertEqual(report.scorecard.verdict.level, "insufficient_evidence")
+
+    def test_string_privileged_flag_is_high_risk(self) -> None:
+        graph = Graph()
+        workload = Node("workload", "infra", "api", "api", path="compose.yaml", line=3,
+                        attrs={"privileged": "true"})
+        graph.nodes[workload.id] = workload
+        report = build_security_report(graph, _meta(iac_files=1))
+        self.assertTrue(any(risk.level == "high" for risk in report.scorecard.design_risks))
+        self.assertEqual(report.scorecard.verdict.level, "conditional_pass")
 
     def test_markdown_and_html_render_scorecard_sections(self) -> None:
         report = build_security_report(fixture_result().graph, _meta())
