@@ -61,7 +61,7 @@ _CONTROL_FAMILIES: tuple[tuple[str, str, frozenset[str]], ...] = (
 
 _ATTACK_EVIDENCE = frozenset({"proven-flow", "runtime-observed"})
 _PRIVILEGED_CONTAINER = "privileged container"
-_INCOMPLETE_DISCOVERY = ("file limit:", "file size limit:", "input budget:", "unreadable ")
+_INCOMPLETE_DISCOVERY = ("file limit", "file size limit", "input budget", "unreadable file", "unreadable directory")
 
 
 @dataclass(slots=True)
@@ -356,8 +356,17 @@ def _coverage(mapping: Mapping[str, Any]) -> CoverageConfidence:
     tier = mapping.get("analysis_tier", "deep")
     if tier != "deep":
         gaps.append(f"The {tier} tier runs a limited set of security checks.")
-    limited_discovery = any(str(item).startswith(_INCOMPLETE_DISCOVERY)
-                            for item in mapping.get("skipped_samples") or [])
+    skip_reason_counts = mapping.get("skip_reason_counts")
+    if isinstance(skip_reason_counts, Mapping):
+        limited_discovery = any(skip_reason_counts.get(reason, 0) for reason in _INCOMPLETE_DISCOVERY)
+    else:
+        # Older graphs already carry full diagnostics for unexpected skips.
+        skipped_paths = [
+            item.get("path") for item in mapping.get("diagnostics") or []
+            if isinstance(item, Mapping) and item.get("code") == "skipped_path"
+        ]
+        skipped_paths.extend(mapping.get("skipped_samples") or [])
+        limited_discovery = any(str(path).partition(":")[0] in _INCOMPLETE_DISCOVERY for path in skipped_paths)
     if limited_discovery:
         gaps.append("Discovery limits or read errors prevented analysis of selected sources.")
     if mapping.get("plugin_errors"):

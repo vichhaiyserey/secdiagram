@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -492,7 +493,9 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             "ambiguous_layout", ", ".join(sorted(paths)), f"Multiple files resolve to module {module}",
             "Analyze each project with --dir or narrow the scan using --include/--exclude.",
         ))
-    for path in sorted(repo.skipped):
+    skipped_paths = sorted(repo.skipped)
+    skip_reason_counts = Counter(path.partition(":")[0] for path in skipped_paths)
+    for path in skipped_paths:
         if not path.startswith(("path filter:", "ignored directory:")):
             diagnostics.append(diagnostic("skipped_path", path, "Path was not analyzed", "Review the skip reason and adjust permissions or scan limits."))
     languages: dict[str, int] = {}
@@ -546,7 +549,8 @@ def run_analysis(config: AnalysisConfig) -> AnalysisResult:
             "files_parsed": len(parsed_paths),
             "diagnostics": sorted(diagnostics, key=lambda item: (item["path"], item["code"])),
             "files_skipped": len(repo.skipped),
-            "skipped_samples": sorted(repo.skipped)[:20],
+            "skipped_samples": skipped_paths[:20],
+            "skip_reason_counts": dict(skip_reason_counts),
             "languages": languages,
             "security_languages": list(SECURITY_LANGUAGES),
             "unsupported_security_languages": unsupported_languages,
