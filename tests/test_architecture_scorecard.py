@@ -6,11 +6,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from secdiagram_core import analyzer
 from secdiagram_core.cli import main
 from secdiagram_core.model import Finding, Graph, Loc, Node
 from secdiagram_core.render_security import render_security_html, render_security_markdown
@@ -185,6 +187,24 @@ class ArchitectureScorecardTests(unittest.TestCase):
             with self.subTest(overrides=overrides):
                 report = build_security_report(_endpoint_graph(), _meta(**overrides))
                 self.assertEqual(report.scorecard.verdict.level, "insufficient_evidence")
+
+    def test_discovery_verdict_uses_skips_outside_the_display_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "app.py").write_text("def report():\n    return 1\n", encoding="utf-8")
+            repo = analyzer.discover(root)
+            repo.skipped = [f"path filter: excluded-{index:02}.py" for index in range(20)]
+            with patch.object(analyzer, "discover", return_value=repo):
+                clean = analyzer.run_analysis(analyzer.AnalysisConfig(root=root)).graph
+                repo.skipped.append("unreadable file: selected.py; check permissions")
+                partial = analyzer.run_analysis(analyzer.AnalysisConfig(root=root)).graph
+
+        self.assertEqual(clean.meta["skipped_samples"], partial.meta["skipped_samples"])
+        self.assertEqual(partial.meta["skip_reason_counts"], {"path filter": 20, "unreadable file": 1})
+        self.assertEqual(build_security_report(clean).scorecard.verdict.level, "pass")
+        self.assertEqual(build_security_report(partial).scorecard.verdict.level, "insufficient_evidence")
+        del partial.meta["skip_reason_counts"]
+        self.assertEqual(build_security_report(partial).scorecard.verdict.level, "insufficient_evidence")
 
     def test_string_privileged_flag_is_high_risk(self) -> None:
         graph = Graph()
