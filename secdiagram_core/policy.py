@@ -236,6 +236,9 @@ def _blocking_eligibility(
 ) -> str | None:
     """Return None when the category-specific conditions all hold, else the reason they do not."""
     if _is_runtime_confirmed(finding):
+        runtime = finding.metadata.get("runtime")
+        if isinstance(runtime, dict) and runtime.get("match_status") == "ambiguous":
+            return "runtime request matches multiple equally specific endpoints"
         # A DAST scanner observed the issue against the live endpoint; the
         # remaining gates (severity, confidence, reachability, exposure) still
         # apply.

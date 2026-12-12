@@ -131,6 +131,9 @@ class RuntimeObservation:
     evidence: str = ""
     matched_node: str | None = None
     matched_route: str = ""
+    match_status: str = "unassessed"
+    candidate_count: int = 0
+    candidate_nodes: list[str] = field(default_factory=list)
 
     @property
     def id(self) -> str:
@@ -153,6 +156,9 @@ class RuntimeObservation:
             "evidence": self.evidence,
             "matched_node": self.matched_node,
             "matched_route": self.matched_route,
+            "match_status": self.match_status,
+            "candidate_count": self.candidate_count,
+            "candidate_nodes": list(self.candidate_nodes),
         }
 
 
@@ -334,24 +340,21 @@ def _match_segments(route: list[str], runtime: list[str]) -> bool:
     return index == len(runtime)
 
 
-def _path_matches(route_path: str, runtime_path: str) -> bool:
-    route = _segments(_normalize_url_path(route_path))
-    runtime = _segments(_normalize_url_path(runtime_path))
-    if not route:
-        return not runtime
+def _path_match_rank(route: list[str], runtime: list[str]) -> int:
     if _match_segments(route, runtime):
-        return True
-    if len(runtime) > len(route):
+        return 2
+    if route and len(runtime) > len(route):
         # Applications are often mounted under a base path (for example
         # /api/v1) that the route table does not include.
-        return _match_segments(route, runtime[-len(route) :])
-    return False
+        if _match_segments(route, runtime[-len(route) :]):
+            return 1
+    return 0
 
 
 def _method_matches(route_method: str, runtime_method: str) -> bool:
     route = (route_method or "ANY").upper().strip()
     runtime = (runtime_method or "").upper().strip()
-    if not runtime:
+    if runtime in {"", "ANY", "ALL", "*"}:
         return True
     if route in {"ANY", "ALL", "*"}:
         return True
@@ -479,6 +482,7 @@ def _zap_findings(
                     "status_code": status,
                     "evidence": evidence,
                     "reference": reference,
+                    "report": report_name,
                     "runtime": observation.to_dict(),
                 }
                 metadata = {
@@ -674,6 +678,7 @@ def _nuclei_findings(
             "status_code": status,
             "extracted_results": extracted,
             "description": _plain(info.get("description"), 300),
+            "report": report_name,
         }
         if observation is not None:
             metadata["runtime"] = observation.to_dict()
@@ -795,19 +800,35 @@ def _endpoint_routes(graph: Graph) -> list[_EndpointRoute]:
                     segments=_segments(path),
                 )
             )
-    routes.sort(key=lambda item: (-item.literals, item.node_id, item.method, item.path))
+    routes.sort(key=lambda item: (item.node_id, item.method, item.path))
     return routes
 
 
 def _best_match(
     routes: list[_EndpointRoute], observation: RuntimeObservation
-) -> _EndpointRoute | None:
+) -> list[_EndpointRoute]:
+    runtime = _segments(_normalize_url_path(observation.path))
+    method = observation.method.upper().strip()
+    best_rank = (0, 0, 0, 0)
+    candidates: dict[str, _EndpointRoute] = {}
     for route in routes:
-        if not _method_matches(route.method, observation.method):
+        if not _method_matches(route.method, method):
             continue
-        if _path_matches(route.path, observation.path):
-            return route
-    return None
+        path_rank = _path_match_rank(route.segments, runtime)
+        if not path_rank:
+            continue
+        rank = (
+            path_rank,
+            int("**" not in route.segments),
+            route.literals,
+            int(method not in {"", "ANY", "ALL", "*"} and route.method == method),
+        )
+        if rank > best_rank:
+            best_rank = rank
+            candidates.clear()
+        if rank == best_rank:
+            candidates.setdefault(route.node_id, route)
+    return [candidates[node_id] for node_id in sorted(candidates)]
 
 
 def _merge_observation(
@@ -861,18 +882,34 @@ def _entry_observation(graph: Graph, finding: Finding) -> tuple[int, list[str]]:
 def correlate_runtime(
     graph: Graph, observations: list[RuntimeObservation]
 ) -> dict[str, Any]:
-    """Match observations to endpoint nodes and annotate the graph deterministically."""
+    """Attribute observations only when the best route identifies one endpoint."""
     routes = _endpoint_routes(graph)
     per_node: dict[str, dict[str, Any]] = {}
     runtime_only: set[str] = set()
+    ambiguous_endpoints: set[str] = set()
     matched_requests = 0
+    ambiguous_requests = 0
+    for previous_node in graph.nodes.values():
+        previous_node.attrs.pop("runtime_observed", None)
     endpoint_node_ids = {route.node_id for route in routes}
     observation_index = {observation.id: observation for observation in observations}
     for observation in observations:
-        route = _best_match(routes, observation)
-        if route is None:
+        candidates = _best_match(routes, observation)
+        observation.matched_node = None
+        observation.matched_route = ""
+        observation.candidate_count = len(candidates)
+        observation.candidate_nodes = [route.node_id for route in candidates[:MAX_RUNTIME_ENDPOINTS]]
+        if not candidates:
+            observation.match_status = "unmatched"
             runtime_only.add(observation.label)
             continue
+        if len(candidates) > 1:
+            observation.match_status = "ambiguous"
+            ambiguous_requests += 1
+            ambiguous_endpoints.add(observation.label)
+            continue
+        route = candidates[0]
+        observation.match_status = "matched"
         observation.matched_node = route.node_id
         observation.matched_route = f"{route.method} {route.path}".strip()
         matched_requests += 1
@@ -894,18 +931,23 @@ def correlate_runtime(
     confirmed = 0
     static_observed = 0
     for finding in graph.findings:
+        was_matched = finding.metadata.pop("runtime_matched", False)
+        for key in ("runtime_requests", "runtime_sources", "runtime_entrypoint_observed"):
+            finding.metadata.pop(key, None)
+        if was_matched and finding.source in DAST_SOURCES:
+            finding.node_id = None
+            report = finding.metadata.get("report")
+            if isinstance(report, str) and report:
+                finding.evidence = [Loc(report, 1)]
         runtime = finding.metadata.get("runtime")
-        if isinstance(runtime, dict):
-            runtime_id = runtime.get("id")
-            matched_observation = observation_index.get(str(runtime_id or ""))
-            if matched_observation is not None:
-                enriched = matched_observation.to_dict()
-                finding.metadata["runtime"] = enriched
-                if matched_observation.matched_node:
-                    finding.node_id = matched_observation.matched_node
-                    node = graph.nodes.get(matched_observation.matched_node)
-                    if node is not None and node.path and node.line:
-                        finding.evidence = [Loc(node.path, node.line)]
+        matched_observation = observation_index.get(str(runtime.get("id") or "")) if isinstance(runtime, dict) else None
+        if matched_observation is not None:
+            finding.metadata["runtime"] = matched_observation.to_dict()
+            if matched_observation.matched_node:
+                finding.node_id = matched_observation.matched_node
+                node = graph.nodes.get(matched_observation.matched_node)
+                if node is not None and node.path and node.line:
+                    finding.evidence = [Loc(node.path, node.line)]
         if finding.source in DAST_SOURCES:
             finding.metadata["runtime_confirmed"] = True
             confirmed += 1
@@ -913,7 +955,7 @@ def correlate_runtime(
             if requests:
                 finding.metadata["runtime_requests"] = requests
                 finding.metadata["runtime_sources"] = sources
-            if finding.node_id in per_node:
+            if matched_observation is not None and matched_observation.match_status == "matched":
                 finding.metadata["runtime_matched"] = True
             continue
         requests, sources = _entry_observation(graph, finding)
@@ -938,6 +980,9 @@ def correlate_runtime(
         "requests": len(observations),
         "matched_requests": matched_requests,
         "unmatched_requests": len(observations) - matched_requests,
+        "ambiguous_requests": ambiguous_requests,
+        "no_candidate_requests": len(observations) - matched_requests - ambiguous_requests,
+        "ambiguous_endpoints": sorted(ambiguous_endpoints)[:MAX_RUNTIME_ENDPOINTS],
         "runtime_findings": confirmed,
         "confirmed_findings": confirmed,
         "runtime_entrypoints_observed": static_observed,

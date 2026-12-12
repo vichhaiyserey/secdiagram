@@ -342,11 +342,11 @@ Supported inputs:
 
 What the runtime evidence changes:
 
-- **Endpoint correlation**: each observed request is matched to an endpoint node by HTTP method and templated path (`/users/{id}`, `/users/<int:id>`, `/users/:id`, `[id]`, wildcards). Applications mounted under a base path are matched by route suffix.
+- **Endpoint correlation** uses HTTP method and templated path. Full paths outrank mounted suffixes, bounded templates outrank catch-all routes, literal segments outrank placeholders, and exact known methods resolve otherwise equal matches. Ties across distinct endpoint nodes remain ambiguous.
 - **`runtime_observed` node metadata**: matched endpoints record deterministic `requests`, `sources`, `methods`, `params`, and observed `paths` in `graph.json`.
-- **`graph.meta.runtime_analysis`**: reports total/matched requests, observed versus total endpoints, runtime-only endpoints (seen in the running app but absent from the static graph), and unobserved endpoints.
+- **`graph.meta.runtime_analysis`** reports matched, ambiguous, and no-candidate requests. The existing `unmatched_requests` total includes both ambiguous and no-candidate requests. Runtime-only endpoints have no static candidate. Structured observations include the match status, candidate count, and a bounded list of candidate node IDs.
 - **Runtime-confirmed findings**: ZAP/Nuclei findings are marked `runtime_confirmed`, anchored to the matched `path:line`, and classified as externally verified. Runtime-only observations remain findings anchored to the report.
-- **Policy**: a runtime-confirmed critical/high finding can block CI because the runtime request itself proves reachability, even when static exposure markers are missing. Findings that could not be correlated still require review; confidence and reachability gates continue to apply.
+- **Policy** can block on a runtime-confirmed critical or high finding attributed to a reachable endpoint. Findings with ambiguous attribution keep their scanner report citation and require review.
 - **Reports**: SARIF results carry `properties.runtimeConfirmed` and the structured runtime observation; the standalone security review adds a runtime evidence summary and per-endpoint runtime column.
 
 > Runtime evidence reflects only the requests the scanner observed. It is not a proof of complete endpoint coverage, and the static-only limitation text is replaced with an explicit runtime-scope limitation when DAST reports are imported.
