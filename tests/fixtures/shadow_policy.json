@@ -1,0 +1,30 @@
+{
+  "cases": [
+    {
+      "id": "parameterized-query",
+      "root": "security_corpus",
+      "expected_block": false,
+      "reason": "The SQL text is fixed and the input is passed as a bound value."
+    },
+    {
+      "id": "existing-policy-corpus",
+      "root": "policy_corpus",
+      "expected_block": true,
+      "reason": "The golden policy corpus contains findings with complete evidence for blocking."
+    },
+    {
+      "id": "unique-runtime-route",
+      "root": "shadow_policy/unique",
+      "zap_report": "shadow_policy/runtime.zap.json",
+      "expected_block": true,
+      "reason": "The high-severity scanner finding has one matching runtime endpoint."
+    },
+    {
+      "id": "ambiguous-runtime-route",
+      "root": "shadow_policy/ambiguous",
+      "zap_report": "shadow_policy/runtime.zap.json",
+      "expected_block": false,
+      "reason": "The same scanner finding matches two equally specific endpoints and requires review."
+    }
+  ]
+}
