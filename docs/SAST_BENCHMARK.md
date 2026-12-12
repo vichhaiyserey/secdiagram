@@ -1,5 +1,22 @@
 # SAST Accuracy Benchmarking
 
+## Python SQLite flow regression baseline
+
+Run `python -m unittest tests.test_python_sql_flow -v` to score the frozen
+development cases by file, line, and column. All findings counted here are
+CWE-89. The original scan at `c606d0a` produced two true positives and three
+false positives at high confidence. The flow-sensitive implementation produces
+two true positives, zero false positives, and zero false negatives at high
+confidence on those cases. Both versions flag one case with an unresolved
+query source for review. The case has no positive or negative accuracy label.
+
+The flow model covers statically identified SQLite connections and cursors,
+assignments, conditionals, connection context managers, and bounded calls to
+resolved top-level helpers. It tracks the SQL text separately from values
+passed as bound parameters. Unsupported control flow can produce a review
+signal. The development cases measure regressions within this scope. Claims
+about population accuracy require independent, representative held-out data.
+
 The scorecard reports alert volume, the number of scored cases that received
 alerts, and precision for findings with SARIF result severity `critical`.
 Add an optional `severity` column to the expected-results CSV to measure

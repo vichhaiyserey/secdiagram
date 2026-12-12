@@ -11,6 +11,7 @@ from typing import Any
 from .ast_index import CallRec, DefRec, FileIndex
 from .frameworks import get_registered_sanitizers, get_registered_sinks
 from .model import Finding, Graph, Loc, stable_id
+from .python_sql_flow import Key, Value, analyze_sqlite
 from .resolver import Resolver
 
 SOURCE_PATTERNS = (
@@ -563,6 +564,7 @@ class SecurityAnalyzer:
         self.sanitized: dict[str, dict[str, set[str]]] = defaultdict(dict)
         self.findings: list[Finding] = []
         self._seen_findings: set[str] = set()
+        self.sqlite_queries: dict[Key, Value] = {}
 
     # ------------------------------------------------------------ provenance
     def _trim_trace(self, trace: list[Loc]) -> list[Loc]:
@@ -814,12 +816,20 @@ class SecurityAnalyzer:
         metadata: dict[str, Any] | None = None,
     ) -> None:
         key = f"{category}:{loc.path}:{loc.line}:{title}"
-        if key in self._seen_findings:
+        id_suffix: tuple[str, ...] = ()
+        if metadata and "sql_flow" in metadata:
+            occurrence = f"{key}:{loc.col}"
+            if occurrence in self._seen_findings:
+                return
+            self._seen_findings.add(occurrence)
+            if key in self._seen_findings:
+                id_suffix = (str(loc.col),)
+        elif key in self._seen_findings:
             return
         self._seen_findings.add(key)
         self.findings.append(
             Finding(
-                id=stable_id("finding", category, loc.path, str(loc.line), title),
+                id=stable_id("finding", category, loc.path, str(loc.line), title, *id_suffix),
                 category=category,
                 severity=severity,
                 title=title,
@@ -880,6 +890,9 @@ class SecurityAnalyzer:
                     _tag(node, "sensitive_env")
 
         for rule in _rule_for(callee):
+            sqlite_query = self.sqlite_queries.get((index.path, call.line, call.col)) if rule.category == "sql" else None
+            if sqlite_query is not None and sqlite_query.kind == "constant":
+                continue
             if rule.category == "deserialization" and "yaml." in callee and self._safe_yaml(call):
                 continue
             if rule.category == "deserialization" and callee.endswith("numpy.load") and (
@@ -890,14 +903,17 @@ class SecurityAnalyzer:
                 continue
             if rule.category == "crypto" and not self._crypto_sensitive(scope, call):
                 continue
-            if rule.category == "sql" and self._parameterized_sql(call):
+            if rule.category == "sql" and sqlite_query is None and self._parameterized_sql(call):
                 continue
             if rule.category == "command" and self._argv_command(call):
                 continue
             if rule.category == "xxe" and self._sanitizer_in_text("xxe", " ".join(call.arg_texts)):
                 continue
-            rule_tainted = self._category_tainted(scope, call, local, rule.category)
-            if rule.category == "sql" and not dynamic and not rule_tainted:
+            rule_tainted = (
+                sqlite_query.kind == "tainted" if sqlite_query is not None
+                else self._category_tainted(scope, call, local, rule.category)
+            )
+            if rule.category == "sql" and sqlite_query is None and not dynamic and not rule_tainted:
                 continue
             severity = rule.tainted_severity if rule_tainted else rule.base_severity
             if severity is None:
@@ -917,7 +933,9 @@ class SecurityAnalyzer:
                 node_id=node_id,
                 confidence=0.95 if rule_tainted else 0.75,
                 recommendation=rule.remediation,
-                trace=trace if rule_tainted else None,
+                trace=self._trim_trace([*sqlite_query.trace, loc]) if sqlite_query is not None and rule_tainted
+                else trace if rule_tainted else None,
+                metadata={"sql_flow": sqlite_query.kind} if sqlite_query is not None else None,
             )
 
         command_tainted = self._category_tainted(scope, call, local, "command")
@@ -1338,6 +1356,7 @@ class SecurityAnalyzer:
         if deep:
             self._initial_taint()
             self._propagate()
+            self.sqlite_queries = analyze_sqlite(self.indexes, self.resolver, _source_call)
             for scope, calls in self.calls.items():
                 for call in sorted(calls, key=lambda c: (c.line, c.col, c.callee)):
                     self._analyze_call(scope, call)
