@@ -489,3 +489,31 @@ secdiagram --dir . --policy strict --format sarif,json
 ```
 
 In SARIF output under a policy mode, `error` is reserved for `block` decisions; review and informational findings are `note`; suppressed findings are `none`. The `ARCHITECTURE.md` report gains an "Enforcement policy" section listing block decisions, required actions, and reactivated suppressions.
+
+### 7.3 Validate policy in shadow mode
+
+Run the repository benchmark to compare predicted CI decisions with independently
+specified scan labels.
+
+```bash
+python scripts/benchmark_policy.py
+python scripts/benchmark_policy.py --manifest path/to/suite.json
+```
+
+Each entry in the manifest's `cases` array has a unique `id`, a repository
+`root`, a Boolean `expected_block`, and a short `reason`. Optional `zap_report`
+and `nuclei_report` entries provide saved scanner observations. Resolve these
+paths relative to the manifest directory. Each case runs through the offline
+CLI in shadow mode. The benchmark rejects failed, incomplete, or empty scans.
+
+The JSON report gives false blocks per 100 expected-pass scans and missed
+blocks per 100 expected-block scans, alongside the raw counts, case IDs,
+and predicted blocking finding IDs. A rate has value `null` when its
+denominator is zero. Use `--check` to make a label mismatch return exit code
+1 from the benchmark. Input and scan errors return 2.
+
+The bundled suite contains two expected-pass scans and two expected-block
+scans. It covers a parameterized query, the existing policy corpus, and
+unique versus ambiguous attribution of the same synthetic runtime finding.
+Use this suite for regressions and add independently adjudicated project
+scans before using the rates to decide whether to enable strict enforcement.
