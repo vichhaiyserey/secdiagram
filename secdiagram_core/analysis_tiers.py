@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from .model import Graph
 
 ANALYSIS_TIERS = ("instant", "focused", "deep")
 DEFAULT_ANALYSIS_TIER = "deep"
+_REVISION_PATTERN = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._/@{}~^:-]*\Z")
 
 
 def validate_tier(tier: str) -> str:
@@ -27,10 +29,30 @@ def _normalize(path: str) -> str:
     return normalized
 
 
-def _git(root: Path, *args: str) -> list[str]:
+def _valid_revision(revision: str) -> str:
+    if not _REVISION_PATTERN.fullmatch(revision):
+        raise ValueError("--changed-since expects a Git revision")
+    return revision
+
+
+def _git(root: Path, mode: str, revision: str = "HEAD") -> list[str]:
+    resolved_root = root.resolve()
+    if mode == "diff":
+        command = [
+            "git", "-C", str(resolved_root), "diff",
+            "--name-only", "-z", "--relative",
+            "--end-of-options", _valid_revision(revision), "--",
+        ]
+    elif mode == "untracked":
+        command = [
+            "git", "-C", str(resolved_root), "ls-files",
+            "-z", "--others", "--exclude-standard",
+        ]
+    else:
+        raise ValueError(f"unknown git query: {mode}")
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), *args],
+            command,
             capture_output=True,
             check=False,
             timeout=30,
@@ -45,10 +67,8 @@ def _git(root: Path, *args: str) -> list[str]:
 
 def git_changed_files(root: Path, since: str | None = None) -> list[str]:
     """Return working-tree changes, or changes since *since*, as repo-relative paths."""
-    if since and since.startswith("-"):
-        raise ValueError("--changed-since expects a Git revision")
-    changed = _git(root, "diff", "--name-only", "-z", "--relative", since or "HEAD", "--")
-    untracked = _git(root, "ls-files", "-z", "--others", "--exclude-standard")
+    changed = _git(root, "diff", "HEAD" if since is None else since)
+    untracked = _git(root, "untracked")
     return sorted({_normalize(path) for path in [*changed, *untracked] if path.strip()})
 
 
