@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 SCHEMA_VERSION = 1
 SCHEMA_FEATURES = (
     "finding.assessment/v1",

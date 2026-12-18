@@ -46,5 +46,5 @@
   "title": "secdiagram security.sarif (OASIS SARIF 2.1.0)",
   "type": "object",
   "x-secdiagram-schema-version": 1,
-  "x-secdiagram-version": "0.5.0"
+  "x-secdiagram-version": "0.6.0"
 }
