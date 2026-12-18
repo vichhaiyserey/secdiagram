@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from secdiagram_core import analyzer
-from secdiagram_core.analysis_tiers import expand_focus_files
+from secdiagram_core.analysis_tiers import expand_focus_files, git_changed_files
 from secdiagram_core.cli import main
 from secdiagram_core.model import Edge, Graph, Node
 from tests.support import FIXTURE
@@ -31,6 +31,12 @@ class AnalysisTierTests(unittest.TestCase):
             Edge("service", "database", "imports"),
         ])
         self.assertEqual(expand_focus_files(graph, ["app.py"]), ["app.py", "service.py"])
+
+    def test_changed_since_rejects_option_like_and_unsafe_revisions(self) -> None:
+        for revision in ("--output=/tmp/x", "-p", "", "HEAD -- .", "HEAD\n--output"):
+            with self.subTest(revision=revision):
+                with self.assertRaises(ValueError):
+                    git_changed_files(FIXTURE, revision)
 
     def test_focused_run_keeps_graph_and_limits_source_checks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
