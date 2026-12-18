@@ -105,6 +105,84 @@ class DependencyInventoryTests(unittest.TestCase):
             self.assertEqual(finding.metadata["sbom_component_ref"], "dio-ref")
             self.assertEqual(graph.nodes[finding.node_id].name, "dio")
 
+    def test_trivy_purl_maps_to_sbom_node_and_metadata_root_is_valid(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            purl = "pkg:npm/example@1.2.3"
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"Results": [{
+                "Target": "package-lock.json", "Type": "npm", "Class": "lang-pkgs",
+                "Vulnerabilities": [{
+                    "VulnerabilityID": "CVE-2026-0001", "PkgName": "example",
+                    "InstalledVersion": "1.2.3", "Severity": "HIGH",
+                    "PkgIdentifier": {"PURL": purl},
+                }],
+            }]}), encoding="utf-8")
+            sbom = root / "sbom.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.7",
+                "metadata": {"component": {
+                    "bom-ref": "root-ref", "name": "application", "type": "application",
+                }},
+                "components": [
+                    {"bom-ref": "lock-ref", "name": "package-lock.json", "type": "application"},
+                    {"bom-ref": purl, "name": "example", "version": "1.2.3", "purl": purl},
+                ],
+                "dependencies": [
+                    {"ref": "root-ref", "dependsOn": ["lock-ref"]},
+                    {"ref": "lock-ref", "dependsOn": [purl]},
+                    {"ref": purl, "dependsOn": []},
+                ],
+                "vulnerabilities": [{
+                    "id": "CVE-2026-0001", "ratings": [{"severity": "high"}],
+                    "affects": [{"ref": purl}],
+                }],
+            }), encoding="utf-8")
+
+            graph = Graph()
+            finding, = import_reports(graph, trivy, sbom)
+
+            component = next(node for node in graph.nodes.values() if node.attrs.get("purl") == purl)
+            self.assertEqual(finding.node_id, component.id)
+            self.assertEqual(finding.metadata["sbom_component_ref"], purl)
+            self.assertEqual(finding.reachability, "unmapped")
+            self.assertEqual(len(graph.edges), 2)
+            self.assertEqual(
+                [report["invalid_records"] for report in graph.meta["dependency_reports"]],
+                [0, 0],
+            )
+
+    def test_trivy_purl_maps_when_sbom_contains_inventory_only(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            purl = "pkg:npm/example@1.2.3"
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"Results": [{
+                "Target": "package-lock.json", "Type": "npm",
+                "Vulnerabilities": [{
+                    "VulnerabilityID": "CVE-2026-0001", "PkgName": "example",
+                    "InstalledVersion": "1.2.3", "PkgIdentifier": {"PURL": purl},
+                }],
+            }]}), encoding="utf-8")
+            sbom = root / "sbom.json"
+            sbom.write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.7",
+                "components": [{
+                    "bom-ref": purl, "name": "example", "version": "1.2.3", "purl": purl,
+                }],
+            }), encoding="utf-8")
+
+            graph = Graph()
+            finding, = import_reports(graph, trivy, sbom)
+
+            self.assertIsNotNone(finding.node_id)
+            self.assertEqual(graph.nodes[finding.node_id].attrs["purl"], purl)
+            self.assertEqual(finding.reachability, "unmapped")
+
     def test_cross_scanner_reconciliation_requires_same_version(self):
         import json
 

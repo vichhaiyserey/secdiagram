@@ -296,8 +296,15 @@ def _dedupe_parts(finding: Finding, environment: str) -> tuple[str, ...]:
     sink = _sink(finding) or {}
     primary = finding.evidence[0] if finding.evidence else None
     kind = finding_type(finding)
+    raw_sink = finding.metadata.get("sink")
+    sink_column = raw_sink.get("col") if isinstance(raw_sink, Mapping) else None
+    column = sink_column or (primary.col if primary is not None else 0)
     occurrence = (
-        (str(sink.get("line") or (primary.line if primary else 0)), finding.category)
+        (
+            str(sink.get("line") or (primary.line if primary else 0)),
+            str(max(0, int(column or 0))),
+            finding.category,
+        )
         if kind in {"sast", "iac", "secret"}
         else ()
     )
