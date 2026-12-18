@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -37,7 +38,12 @@ class ShadowPolicyBenchmarkTests(unittest.TestCase):
             shutil.copytree(fixtures / "policy_corpus", root / "positive")
             manifest = root / "cases.json"
             manifest.write_text(json.dumps({"cases": cases}), encoding="utf-8")
-            status = benchmark_policy.main(["--manifest", str(manifest), "--check"])
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                status = benchmark_policy.main(["--manifest", str(manifest), "--check"])
+            finally:
+                os.chdir(previous)
             self.assertEqual(status, 1)
             report = json.loads(stdout.getvalue())
         self.assertEqual(report["false_blocks"], ["false"])
@@ -56,15 +62,27 @@ class ShadowPolicyBenchmarkTests(unittest.TestCase):
             source.write_text("print('hello')\n", encoding="utf-8")
             manifest = root / "cases.json"
             manifest.write_text(json.dumps({"cases": [case]}), encoding="utf-8")
-            report = benchmark_policy.benchmark(manifest)
-            self.assertIsNone(report["missed_blocks_per_100_block_scans"])
-            unsupported = repo / "app.rb"
-            unsupported.write_text("puts 'hello'\n", encoding="utf-8")
-            self.assertEqual(benchmark_policy.main(["--manifest", str(manifest)]), 2)
-            self.assertIn("scan coverage is incomplete", stderr.getvalue())
-            unsupported.unlink()
-            stderr.truncate(0)
-            stderr.seek(0)
-            source.write_text("def incomplete(\n", encoding="utf-8")
-            self.assertEqual(benchmark_policy.main(["--manifest", str(manifest)]), 2)
-            self.assertIn("scan coverage is incomplete", stderr.getvalue())
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                report = benchmark_policy.benchmark(manifest)
+                self.assertIsNone(report["missed_blocks_per_100_block_scans"])
+                unsupported = repo / "app.rb"
+                unsupported.write_text("puts 'hello'\n", encoding="utf-8")
+                self.assertEqual(benchmark_policy.main(["--manifest", str(manifest)]), 2)
+                self.assertIn("scan coverage is incomplete", stderr.getvalue())
+                unsupported.unlink()
+                stderr.truncate(0)
+                stderr.seek(0)
+                source.write_text("def incomplete(\n", encoding="utf-8")
+                self.assertEqual(benchmark_policy.main(["--manifest", str(manifest)]), 2)
+                self.assertIn("scan coverage is incomplete", stderr.getvalue())
+            finally:
+                os.chdir(previous)
+
+    def test_manifest_outside_trusted_roots_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "cases.json"
+            manifest.write_text(json.dumps({"cases": []}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "manifest must be inside"):
+                benchmark_policy.load_cases(manifest)

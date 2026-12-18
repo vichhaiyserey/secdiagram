@@ -45,10 +45,16 @@ def _local_path(base: Path, value: object, *, directory: bool) -> Path:
 
 
 def load_cases(manifest: Path) -> list[Case]:
+    manifest = manifest.resolve()
+    allowed_roots = (ROOT.resolve(), Path.cwd().resolve())
+    if not any(manifest.is_relative_to(root) for root in allowed_roots):
+        raise ValueError("manifest must be inside the repository or current directory")
+    if not manifest.is_file():
+        raise ValueError("manifest is missing or not a file")
     data = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError("manifest must contain a nonempty cases array")
-    base = manifest.resolve().parent
+    base = manifest.parent
     result: dict[str, Case] = {}
     for row in data["cases"]:
         if not isinstance(row, dict) or set(row) - {"id", "root", "expected_block", "reason", *REPORT_FLAGS}:
