@@ -152,6 +152,11 @@ class EvidenceSnapshotTests(unittest.TestCase):
         second = _finding(id="finding-2", evidence=[Loc("app.py", 20)])
         self.assertEqual(len(group_findings(_graph(first, second))), 2)
 
+    def test_group_findings_preserves_distinct_columns_on_same_line(self) -> None:
+        first = _finding(evidence=[Loc("app.py", 10, 4)])
+        second = _finding(id="finding-2", evidence=[Loc("app.py", 10, 22)])
+        self.assertEqual(len(group_findings(_graph(first, second))), 2)
+
     def test_snapshot_hashes_reports_and_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "trivy.json"
