@@ -1,0 +1,23 @@
+{
+  "site": [
+    {
+      "@name": "http://localhost",
+      "alerts": [
+        {
+          "pluginid": "40012",
+          "name": "Synthetic high-severity runtime observation",
+          "riskcode": "3",
+          "confidence": "2",
+          "cweid": "79",
+          "instances": [
+            {
+              "uri": "http://localhost/reports/weekly",
+              "method": "GET",
+              "evidence": "synthetic report evidence"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

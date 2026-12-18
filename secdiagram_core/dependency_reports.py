@@ -66,13 +66,13 @@ def _recommendation(fixed: str, resolved: bool) -> str:
     return "Check the local advisory for a supported fix and review application usage."
 
 
-def _identity_key(finding: Finding) -> tuple[str, str, str] | None:
+def _identity_key(finding: Finding) -> tuple[str, str, str, str] | None:
     advisory = _advisory_id(finding.external_id)
     package = str(finding.metadata.get("package") or "")
     version = str(finding.metadata.get("version") or "")
     if not advisory or not package or not version:
         return None
-    return advisory, package, version
+    return advisory, package, version, _string(finding.metadata.get("purl"))
 
 
 def _strings(value: Any) -> list[str]:
@@ -87,6 +87,10 @@ def _absorb_sbom(canonical: Finding, sbom: Finding) -> None:
     canonical.metadata["sources"] = sorted(sources)
     canonical.metadata["sbom_report"] = str(sbom.metadata.get("report") or "")
     canonical.metadata["sbom_component_ref"] = str(sbom.metadata.get("component_ref") or "")
+    if canonical.node_id is None:
+        canonical.node_id = sbom.node_id
+    if not canonical.metadata.get("purl") and sbom.metadata.get("purl"):
+        canonical.metadata["purl"] = sbom.metadata["purl"]
     advisories = {*_strings(canonical.metadata.get("cves")), canonical.external_id, sbom.external_id}
     canonical.metadata["cves"] = sorted(item for item in advisories if item)
     fixes = {
@@ -99,16 +103,16 @@ def _absorb_sbom(canonical: Finding, sbom: Finding) -> None:
         canonical.metadata["fixed_versions"] = sorted(fixes)
         if len(fixes) == 1:
             canonical.metadata["fixed_version"] = next(iter(fixes))
-    seen = {(loc.path, loc.line) for loc in canonical.evidence}
+    seen = {(loc.path, loc.line, loc.col) for loc in canonical.evidence}
     for loc in sbom.evidence:
-        if (loc.path, loc.line) not in seen:
+        if (loc.path, loc.line, loc.col) not in seen:
             canonical.evidence.append(loc)
-            seen.add((loc.path, loc.line))
+            seen.add((loc.path, loc.line, loc.col))
 
 
 def _reconcile_scanners(findings: list[Finding]) -> list[Finding]:
     """Fold a matching CycloneDX finding into its canonical Trivy record."""
-    trivy: dict[tuple[str, str, str], Finding] = {}
+    trivy: dict[tuple[str, str, str, str], Finding] = {}
     for finding in findings:
         if finding.source == "trivy":
             key = _identity_key(finding)
@@ -132,6 +136,8 @@ def import_reports(
 ) -> list[Finding]:
     findings: list[Finding] = []
     summaries = []
+    sbom_nodes_by_purl: dict[str, set[str]] = {}
+    sbom_filename = ""
     pub_nodes = {
         (node.path, node.name, node.attrs.get("version")): node
         for node in graph.nodes.values()
@@ -155,6 +161,8 @@ def import_reports(
             summary["invalid_records"] = 1
             continue
         if report.get("bomFormat") == "CycloneDX":
+            if source == "cyclonedx":
+                sbom_filename = filename
             components = []
             for record in _records(report.get("components")):
                 if not isinstance(record, dict) or not _string(record.get("name")):
@@ -169,11 +177,32 @@ def import_reports(
             )
             refs: dict[str, str] = {}
             ambiguous_refs: set[str] = set()
+            metadata = report.get("metadata")
+            root_component = metadata.get("component") if isinstance(metadata, dict) else None
+            if isinstance(root_component, dict) and _string(root_component.get("name")):
+                root_ref = _string(root_component.get("bom-ref"))
+                root_name = _string(root_component.get("name"))
+                root_purl = _string(root_component.get("purl"))
+                root_attrs = {
+                    key: _string(root_component.get(key))
+                    for key in ("bom-ref", "name", "version", "purl", "type")
+                    if _string(root_component.get(key))
+                }
+                root_id = stable_id(
+                    "sbom-root", source, filename, root_ref, root_purl, root_name
+                )
+                graph.add_node(
+                    Node(root_id, "module", root_name, root_purl or root_name, attrs=root_attrs)
+                )
+                if root_ref:
+                    refs[root_ref] = root_id
             for component in summary["components"]:
                 ref = component["bom-ref"]
                 node_id = stable_id("sbom", source, filename, ref, component["purl"], component["name"], component["version"])
                 graph.add_node(Node(node_id, "dependency", component["name"],
                                     component["purl"] or component["name"], attrs=component))
+                if source == "cyclonedx" and component["purl"]:
+                    sbom_nodes_by_purl.setdefault(component["purl"], set()).add(node_id)
                 if ref:
                     if ref in refs and refs[ref] != node_id:
                         ambiguous_refs.add(ref)
@@ -214,6 +243,7 @@ def import_reports(
                         recommendation="Verify the affected component against the local advisory and confirm the fix before upgrading.",
                         reachability="unmapped", exposure="isolated",
                         metadata={"package": component_node.name, "version": component_node.attrs["version"],
+                                  "purl": _string(component_node.attrs.get("purl")),
                                   "report": filename, "component_ref": ref},
                     ))
             continue
@@ -239,6 +269,8 @@ def import_reports(
                 target_name = _string(target.get("Target"))
                 target_class = _string(target.get("Class"))
                 target_type = _string(target.get("Type")).lower()
+                package_identifier = record.get("PkgIdentifier")
+                purl = _string(package_identifier.get("PURL")) if isinstance(package_identifier, dict) else ""
                 pub_target = target_class.lower() in {"", "lang-pkgs"} and target_type in {"", "pub", "dart", "dart-pub"}
                 node = pub_nodes.get((target_name, name, version)) if version and pub_target else None
                 resolved = resolved_pub.get((target_name, name)) if pub_target else None
@@ -261,9 +293,26 @@ def import_reports(
                     reachability="unmapped", exposure="isolated",
                     metadata={"package": name, "cves": [advisory], "version": version, "fixed_version": fixed,
                               "target": target_name, "target_type": target_type, "report": filename,
+                              "purl": purl,
                               "fixed_in_inventory": fixed_in_inventory,
                               "resolved_version": resolved.attrs["version"] if resolved else ""},
                 ))
+    for finding in findings:
+        if finding.source != "trivy" or finding.node_id:
+            continue
+        purl = _string(finding.metadata.get("purl"))
+        matches = sbom_nodes_by_purl.get(purl, set()) if purl else set()
+        if len(matches) != 1:
+            continue
+        node_id = next(iter(matches))
+        node = graph.nodes.get(node_id)
+        if node is None:
+            continue
+        finding.node_id = node_id
+        if node.evidence is not None:
+            finding.evidence.append(node.evidence)
+        finding.metadata["sbom_component_ref"] = _string(node.attrs.get("bom-ref"))
+        finding.metadata["sbom_report"] = sbom_filename
     if summaries:
         graph.meta["dependency_reports"] = summaries
     return _reconcile_scanners(dedupe_findings(findings))

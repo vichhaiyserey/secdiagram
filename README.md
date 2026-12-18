@@ -42,6 +42,10 @@
 
 ## 🚀 Quick Start
 
+Run `secdiagram walkthrough` to try the example app or analyze your own
+repository offline. Choose architecture, security evidence, or both, then
+preview the reports or save them to a new folder.
+
 New to secdiagram? Start with the [beginner guide](docs/BEGINNER_GUIDE.md) or
 download the [printable PDF](docs/BEGINNER_GUIDE.pdf).
 

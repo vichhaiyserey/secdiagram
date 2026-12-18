@@ -61,6 +61,7 @@ class ExpectedCase:
     category: str
     cwe: int
     vulnerable: bool
+    severity: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class ReportedFinding:
     file_stem: str
     cwe: int | None
     rule_id: str
+    severity: str = ""
 
 
 @dataclass
@@ -184,6 +186,8 @@ def load_expected(path: Path) -> dict[str, ExpectedCase]:
     category_col = _column_index(header, _CATEGORY_KEYS, "category")
     vulnerable_col = _column_index(header, _VULNERABLE_KEYS, "real vulnerability")
     cwe_col = _column_index(header, _CWE_KEYS, "cwe")
+    severity_col = next((index for index, cell in enumerate(header)
+                         if _normalize_header(cell) == "severity"), None)
 
     cases: dict[str, ExpectedCase] = {}
     for row in rows[header_index + 1 :]:
@@ -201,6 +205,7 @@ def load_expected(path: Path) -> dict[str, ExpectedCase]:
             category=row[category_col].strip(),
             cwe=_parse_cwe(row[cwe_col]),
             vulnerable=_parse_bool(row[vulnerable_col]),
+            severity=row[severity_col].strip().lower() if severity_col is not None and severity_col < len(row) else "",
         )
     if not cases:
         raise ValueError(f"{path.name}: no expected test cases found")
@@ -275,9 +280,10 @@ def load_sarif(path: Path) -> list[ReportedFinding]:
                 rule = by_id[str(result.get("ruleId"))]
             cwe = _cwe_from_result(result, rule)
             rule_id = str(result.get("ruleId") or (rule or {}).get("id") or "")
+            severity = str((result.get("properties") or {}).get("severity") or "").lower()
             for stem in _location_stems(result):
                 if stem:
-                    findings.append(ReportedFinding(file_stem=stem, cwe=cwe, rule_id=rule_id))
+                    findings.append(ReportedFinding(stem, cwe, rule_id, severity))
     findings.sort(key=lambda item: (item.file_stem, item.cwe if item.cwe is not None else -1, item.rule_id))
     return findings
 
@@ -355,6 +361,22 @@ def build_scorecard(
     expected = load_expected(expected_path)
     findings = load_sarif(sarif_path)
     overall, by_category, unmapped = score(expected, findings)
+    critical_predictions = {(item.file_stem, item.cwe) for item in findings if item.severity == "critical"}
+    vulnerable_cases = {(case.name, case.cwe) for case in expected.values() if case.vulnerable}
+    critical_cases = {(case.name, case.cwe) for case in expected.values()
+                      if case.vulnerable and case.severity == "critical"}
+    scored_critical = {pair for pair in critical_predictions if pair[0] in expected}
+    triage = {
+        "reportedFindings": len(findings),
+        "casesWithAlerts": len({item.file_stem for item in findings if item.file_stem in expected}),
+        "expectedCases": len(expected),
+        "criticalPredictions": len(critical_predictions),
+        "criticalPrecision": round(len(scored_critical & vulnerable_cases) / len(scored_critical), 4)
+        if scored_critical else None,
+        "labeledCriticalCases": len(critical_cases),
+        "criticalRecall": round(len(critical_cases & critical_predictions) / len(critical_cases), 4)
+        if critical_cases else None,
+    }
 
     categories = [
         {
@@ -385,6 +407,7 @@ def build_scorecard(
         "summary": overall.as_dict(),
         "categories": categories,
         "unmapped": unmapped,
+        "triage": triage,
     }
 
 
@@ -427,6 +450,17 @@ def render_markdown(scorecard: dict[str, Any]) -> str:
             youden=_pct(summary["youden"]),
         )
     )
+    lines.append("")
+    triage = scorecard["triage"]
+    lines.append("## Triage and critical coverage")
+    lines.append("")
+    lines.append(
+        f"- {triage['reportedFindings']} reported finding records across "
+        f"{triage['casesWithAlerts']} of {triage['expectedCases']} scored cases."
+    )
+    for label, key in (("Critical precision", "criticalPrecision"), ("Critical recall", "criticalRecall")):
+        rate = triage[key]
+        lines.append(f"- {label}: {_pct(rate) if rate is not None else 'unavailable'}")
     lines.append("")
     lines.append("## By vulnerability category")
     lines.append("")

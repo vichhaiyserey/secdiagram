@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .analysis_tiers import DEFAULT_ANALYSIS_TIER, resolve_focus_files
 from .analyzer import AnalysisConfig, run_analysis
 from .artifacts import (
     ArtifactEmissionError,
@@ -132,6 +133,7 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
     args.offline = args.offline or os.environ.get("SECDIAGRAM_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
     summary = summary if summary is not None else {}
     summary.update({"schema_version": 1, "dry_run": args.dry_run, "stages": []})
+    summary["analysis_tier"] = args.analysis_tier
 
     def progress(stage: str) -> None:
         summary["stages"].append(stage)
@@ -142,6 +144,9 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
         summary["error"] = redact_secrets(message)
         print(f"secdiagram: {summary['error']}", file=sys.stderr)
         return 1
+
+    if args.changed_since is not None and args.analysis_tier != "focused":
+        return fail("--changed-since requires --analysis-tier focused")
 
     if args.config and not args.serve:
         try:
@@ -281,13 +286,17 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
         try:
             repo = discover(root, args.include, args.exclude, skip_paths=[out, cache_dir] if cache_dir else [out],
                             max_files=args.max_files, max_file_bytes=args.max_file_bytes, max_total_bytes=args.max_total_bytes)
-        except OSError as exc:
+            if args.analysis_tier == "focused" and args.security:
+                summary["focus_seeds"] = resolve_focus_files(
+                    root, repo.rel_files, changed_since=args.changed_since, include=args.include
+                )
+        except (OSError, ValueError) as exc:
             return fail(f"{exc}; check --dir and read permissions")
         summary["plan"] = {"files": repo.rel_files, "skipped_paths": sorted(repo.skipped), "formats": args.format,
                            "stages": ["discovery", "parsing", "mapping", "threat analysis", "rendering", "report generation"],
                            "out": out.as_posix(), "cache": cache_dir.as_posix() if cache_dir else None}
         if not args.quiet:
-            print(f"secdiagram: dry run: {len(repo.rel_files)} selected files, {len(repo.skipped)} skipped paths; no files written")
+            print(f"secdiagram: dry run ({args.analysis_tier}): {len(repo.rel_files)} selected files, {len(repo.skipped)} skipped paths; no files written")
             if args.verbose:
                 for selected_path in repo.rel_files + sorted(repo.skipped):
                     print(f"  {selected_path}", file=sys.stderr)
@@ -302,6 +311,8 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
                 min_confidence=args.min_confidence,
                 max_nodes=args.max_nodes,
                 security=args.security,
+                analysis_tier=args.analysis_tier,
+                changed_since=args.changed_since,
                 jobs=args.jobs,
                 cache_dir=cache_dir,
                 skip_paths=[out],
@@ -342,6 +353,15 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
     summary["health"] = health_summary(result)
     graph.meta["health"] = summary["health"]
     summary["cache"] = result.cache_stats
+    if result.analysis_tier == "focused":
+        summary["focus_files"] = result.focus_files
+    if args.timings:
+        summary["stage_timings_ms"] = result.stage_timings_ms
+    if not args.quiet and (args.analysis_tier != DEFAULT_ANALYSIS_TIER or args.timings):
+        print(f"secdiagram: analysis tier {result.analysis_tier}", file=sys.stderr)
+        if args.timings:
+            timings = ", ".join(f"{stage}={elapsed:.3f} ms" for stage, elapsed in result.stage_timings_ms.items())
+            print(f"secdiagram: {timings}", file=sys.stderr)
     diagnostics = graph.meta.get("diagnostics", [])
     for item in diagnostics if args.verbose else diagnostics[:20]:
         print(f"secdiagram: {item['path']}: {item['message']}. {item['hint']}", file=sys.stderr)
@@ -761,6 +781,10 @@ def _scan_main(argv: list[str] | None = None, summary: dict[str, Any] | None = N
 def main(argv: list[str] | None = None) -> int:
     """Keep JSON stdout a single versioned document, including failed scans."""
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "walkthrough":
+        from .cli_walkthrough import walkthrough_main
+
+        return walkthrough_main(argv[1:], main)
     machine = "--output=json" in argv or any(
         value == "--output" and index + 1 < len(argv) and argv[index + 1] == "json"
         for index, value in enumerate(argv)
