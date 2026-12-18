@@ -18,11 +18,15 @@ from secdiagram_core.cli import main
 from secdiagram_core.dast_reports import (
     MAX_PATH_LEN,
     DASTReportError,
+    RuntimeObservation,
     correlate_runtime,
     dast_enabled,
     load_dast_reports,
 )
+from secdiagram_core.model import Graph, Node
 from secdiagram_core.policy import apply_policy
+from secdiagram_core.render_security import render_security_html, render_security_markdown
+from secdiagram_core.security_report import build_security_report
 
 APP = """from flask import Flask
 
@@ -189,6 +193,80 @@ class DastReportTests(unittest.TestCase):
         self.assertTrue(matched[0].metadata["runtime_confirmed"])
         self.assertEqual(matched[0].evidence[0].path, "app.py")
         self.assertEqual(matched[0].metadata["runtime"]["matched_route"], "GET /users/<user_id>")
+
+    def test_overlapping_routes_preserve_scanner_evidence_without_attribution(self) -> None:
+        tmp, root = _workspace()
+        self.addCleanup(tmp.cleanup)
+        (root / "app.py").write_text(APP + (
+            '\n@app.route("/users/<name>", methods=["GET"])\n'
+            "def duplicate_user(name):\n"
+            "    return name\n"
+        ), encoding="utf-8")
+        zap = _write(root / "zap.json", ZAP)
+        result = run_analysis(AnalysisConfig(root=root, zap_report=zap))
+        graph = result.graph
+        summary = graph.meta["runtime_analysis"]
+        self.assertEqual(summary["matched_requests"], 0)
+        self.assertEqual(summary["ambiguous_requests"], 1)
+        self.assertEqual(summary["no_candidate_requests"], 1)
+        self.assertEqual(summary["unmatched_requests"], 2)
+        self.assertEqual(summary["ambiguous_endpoints"], ["GET /users/42"])
+        self.assertEqual(summary["runtime_only_endpoints"], ["GET /admin/secret"])
+        self.assertFalse(any("runtime_observed" in node.attrs for node in graph.nodes.values()))
+        finding = next(item for item in graph.findings if item.metadata["runtime"]["path"] == "/users/42")
+        runtime = finding.metadata["runtime"]
+        self.assertEqual(runtime["match_status"], "ambiguous")
+        self.assertEqual(runtime["candidate_count"], 2)
+        self.assertEqual(runtime["candidate_nodes"], sorted(
+            node.id for node in graph.nodes.values()
+            if node.qualname in {"app.get_user", "app.duplicate_user"}
+        ))
+        self.assertIsNone(finding.node_id)
+        self.assertEqual(finding.evidence[0].path, "zap.json")
+        self.assertTrue(finding.metadata["runtime_confirmed"])
+        apply_policy(graph, mode="strict")
+        self.assertEqual(finding.enforcement, "review")
+        self.assertIn("multiple equally specific endpoints", finding.policy_reason)
+        report = build_security_report(graph)
+        self.assertIn("ambiguous request(s)", render_security_markdown(report))
+        self.assertIn("ambiguous request(s)", render_security_html(report))
+
+    def test_route_specificity_and_ambiguity_are_order_independent(self) -> None:
+        cases = (
+            ("literal", "GET", "/items/new", [
+                ("parameter", "GET", "/items/{id}"), ("literal", "GET", "/items/new"),
+            ]),
+            ("direct", "GET", "/api/items/42", [
+                ("mounted", "GET", "/items/{id}"), ("direct", "GET", "/api/items/{id}"),
+            ]),
+            ("method", "GET", "/items/42", [
+                ("fallback", "ANY", "/items/{id}"), ("method", "GET", "/items/{id}"),
+            ]),
+            ("bounded", "GET", "/items/42", [
+                ("catchall", "GET", "/items/**"), ("bounded", "GET", "/items/{id}"),
+            ]),
+            (None, "", "/items/42", [
+                ("read", "GET", "/items/{id}"), ("write", "POST", "/items/{id}"),
+            ]),
+            (None, "GET", "/api/items/42", [
+                ("first", "GET", "/items/{id}"), ("second", "GET", "/items/:key"),
+            ]),
+            ("handler", "GET", "/items/42", [
+                ("handler", "GET", "/items/{id}"), ("handler", "GET", "/items/:key"),
+            ]),
+        )
+        for expected, method, path, routes in cases:
+            with self.subTest(method=method, path=path, expected=expected):
+                graph = Graph()
+                observation = RuntimeObservation("zap", method, "", path)
+                for node_id, route_method, route_path in routes:
+                    node = graph.nodes.setdefault(node_id, Node(node_id, "endpoint", node_id, node_id))
+                    node.attrs.setdefault("routes", []).append({"method": route_method, "path": route_path})
+                first = correlate_runtime(graph, [observation])
+                self.assertEqual(observation.matched_node, expected)
+                self.assertEqual(observation.match_status, "matched" if expected else "ambiguous")
+                graph.nodes = dict(reversed(list(graph.nodes.items())))
+                self.assertEqual(first, correlate_runtime(graph, [observation]))
 
     def test_runtime_confirmed_findings_can_block(self) -> None:
         tmp, root = _workspace()

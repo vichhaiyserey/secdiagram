@@ -6,11 +6,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from secdiagram_core import analyzer
 from secdiagram_core.cli import main
 from secdiagram_core.model import Finding, Graph, Loc, Node
 from secdiagram_core.render_security import render_security_html, render_security_markdown
@@ -92,7 +94,7 @@ class ArchitectureScorecardTests(unittest.TestCase):
         result = fixture_result()
         report = build_security_report(result.graph, _meta())
         card = report.scorecard
-        self.assertEqual(card.verdict.level, "fail")
+        self.assertEqual(card.verdict.level, "conditional_pass")
         self.assertTrue(card.facts)
         self.assertTrue(card.judgments)
         self.assertTrue(card.critical_attack_paths)
@@ -136,7 +138,7 @@ class ArchitectureScorecardTests(unittest.TestCase):
         controls = {control.name: control for control in report.scorecard.control_posture}
         self.assertEqual(controls["Authentication"].status, "review_signal")
         self.assertEqual(controls["Authorization"].status, "not_assessed")
-        self.assertEqual(controls["Logging and monitoring"].status, "no_matching_finding")
+        self.assertEqual(controls["Logging and monitoring"].status, "not_assessed")
         self.assertNotIn("pass", {control.status for control in controls.values()})
         self.assertIn("not proof", report.scorecard.verdict.statement)
 
@@ -174,6 +176,44 @@ class ArchitectureScorecardTests(unittest.TestCase):
         self.assertIn("Ruby", " ".join(first.coverage.gaps))
         self.assertTrue(first.coverage.truncated)
         self.assertEqual(first.verdict.level, "insufficient_evidence")
+
+    def test_limited_coverage_prevents_a_pass(self) -> None:
+        for overrides in (
+            {"analysis": {"parse_errors": ["app.py"]}},
+            {"analysis": {"truncated": True, "dropped_nodes": 1}},
+            {"analysis_tier": "instant"},
+            {"analysis_tier": "focused"},
+        ):
+            with self.subTest(overrides=overrides):
+                report = build_security_report(_endpoint_graph(), _meta(**overrides))
+                self.assertEqual(report.scorecard.verdict.level, "insufficient_evidence")
+
+    def test_discovery_verdict_uses_skips_outside_the_display_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "app.py").write_text("def report():\n    return 1\n", encoding="utf-8")
+            repo = analyzer.discover(root)
+            repo.skipped = [f"path filter: excluded-{index:02}.py" for index in range(20)]
+            with patch.object(analyzer, "discover", return_value=repo):
+                clean = analyzer.run_analysis(analyzer.AnalysisConfig(root=root)).graph
+                repo.skipped.append("unreadable file: selected.py; check permissions")
+                partial = analyzer.run_analysis(analyzer.AnalysisConfig(root=root)).graph
+
+        self.assertEqual(clean.meta["skipped_samples"], partial.meta["skipped_samples"])
+        self.assertEqual(partial.meta["skip_reason_counts"], {"path filter": 20, "unreadable file": 1})
+        self.assertEqual(build_security_report(clean).scorecard.verdict.level, "pass")
+        self.assertEqual(build_security_report(partial).scorecard.verdict.level, "insufficient_evidence")
+        del partial.meta["skip_reason_counts"]
+        self.assertEqual(build_security_report(partial).scorecard.verdict.level, "insufficient_evidence")
+
+    def test_string_privileged_flag_is_high_risk(self) -> None:
+        graph = Graph()
+        workload = Node("workload", "infra", "api", "api", path="compose.yaml", line=3,
+                        attrs={"privileged": "true"})
+        graph.nodes[workload.id] = workload
+        report = build_security_report(graph, _meta(iac_files=1))
+        self.assertTrue(any(risk.level == "high" for risk in report.scorecard.design_risks))
+        self.assertEqual(report.scorecard.verdict.level, "conditional_pass")
 
     def test_markdown_and_html_render_scorecard_sections(self) -> None:
         report = build_security_report(fixture_result().graph, _meta())
