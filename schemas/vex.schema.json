@@ -39,5 +39,5 @@
   "title": "secdiagram vex.json (CycloneDX 1.6 VEX)",
   "type": "object",
   "x-secdiagram-schema-version": 1,
-  "x-secdiagram-version": "0.5.0"
+  "x-secdiagram-version": "0.6.0"
 }

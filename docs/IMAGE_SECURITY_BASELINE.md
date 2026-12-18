@@ -8,12 +8,12 @@ reviewed on every release and superseded whenever a newer scan is published.
 
 | Field | Value |
 | --- | --- |
-| Package version | `0.4.0` on `develop`; Python 3.15 integration, not a published release |
+| Package version | `0.6.0` on the release branch |
 | Base images | `python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd`, `node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5` |
 | Runtime user | `secdiagram` (`uid 10001`, `gid 10001`), non-root |
 | Default command | `secdiagram --dir .` (one-shot CLI) |
-| Scan command | `trivy image --severity CRITICAL,HIGH --scanners vuln,secret --exit-code 1 secdiagram:verify-python90` |
-| Scan date | 2026-11-22 (Trivy 0.76.0; current database at verification) |
+| Scan command | `trivy image --severity CRITICAL,HIGH --scanners vuln,secret --ignorefile .trivyignore.yaml --exit-code 1 secdiagram:verify` |
+| Scan date | 2026-12-18 (Trivy 0.76.0; current database at verification) |
 
 ## Result summary
 
@@ -22,6 +22,9 @@ reviewed on every release and superseded whenever a newer scan is published.
   The image passes the blocking Trivy gate with an empty baseline.
 - Runtime pip, ensurepip and setuptools: absent. Offline Studio private-environment
   creation and the generated launcher are verified in the candidate image.
+- The 0.6.0 rebuild applies current Alpine security revisions via `apk upgrade`
+  and clears the 12 fixable HIGH findings (busybox, cups-libs, dbus-libs,
+  sqlite-libs) reported against the published 0.5.0 image in issue #119.
 
 ### Python 3.15 bootstrap-tool remediation (#90 / PR #84)
 
@@ -139,3 +142,7 @@ are ignored).
   the baseline is empty.
 - `0.4.0`: Agentic Studio and accessibility release; rebuilt from the pinned
   Alpine digests, 0 CRITICAL/HIGH vulnerabilities and 0 secrets, empty baseline.
+- `0.5.0`: published image later reported 12 fixable HIGH Alpine findings in
+  the weekly scan (#119); resolved by patching, not baselining.
+- `0.6.0`: rebuilt from the pinned Alpine digests with current `apk upgrade`
+  revisions; 0 CRITICAL/HIGH vulnerabilities and 0 secrets, empty baseline.
