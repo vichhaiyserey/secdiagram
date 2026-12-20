@@ -1,5 +1,5 @@
 # Stage 1: Install Mermaid CLI in official Node.js (musl/Alpine) image
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS mermaid-builder
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS mermaid-builder
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /opt/mermaid
 COPY docker/mermaid/package.json docker/mermaid/package-lock.json ./
@@ -7,7 +7,7 @@ RUN npm ci --omit=dev --ignore-scripts \
     && npm cache clean --force
 
 # Build the first-party wheel with pinned, binary-only build tooling.
-FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS wheel-builder
+FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1 AS wheel-builder
 WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY secdiagram_core ./secdiagram_core
@@ -15,7 +15,7 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps pip==26.3
     && python -m pip wheel --no-cache-dir --no-deps --no-build-isolation --wheel-dir /wheels .
 
 # Final runtime image
-FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime
+FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1 AS runtime
 
 # Labels following OCI specifications
 LABEL org.opencontainers.image.title="secdiagram" \
